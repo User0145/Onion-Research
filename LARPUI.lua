@@ -28,6 +28,7 @@ local Library = {
 	Elements = {},
 	ToggleKey = Enum.KeyCode.RightShift,
 	ConfigFolder = "LARP",
+	DefaultImage = "rbxassetid://125381521178915", -- character image used when CreateWindow gets no Image
 	Features = { MultiDropdown = true }, -- scripts can check what this version supports
 	Theme = {
 		Accent = Color3.fromRGB(134, 125, 224),
@@ -1329,7 +1330,7 @@ function Library:CreateWindow(config)
 		Title = config.Title or Library.Name,
 		GameName = config.GameName or "",
 		Build = config.Build, -- developer-only build tag, e.g. "Early Build" (not in the settings menu)
-		ImageSource = config.Image,
+		ImageSource = config.Image or Library.DefaultImage,
 		Tabs = {},
 		Modules = {},
 		Open = true,
@@ -1551,7 +1552,7 @@ function Library:CreateWindow(config)
 	if config.ImageSize then
 		Settings.ImageSize = config.ImageSize
 	end
-	window:SetImage(config.Image)
+	window:SetImage(config.Image or Library.DefaultImage)
 
 	-- Notifications (bottom left)
 	window.Notifications = create("Frame", {
