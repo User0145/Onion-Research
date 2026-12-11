@@ -7,7 +7,7 @@ local LocalPlayer = Players.LocalPlayer
 local Remotes = ReplicatedStorage:WaitForChild("Remotes")
 local QuestRequest = Remotes:WaitForChild("QuestRequest")
 local CommF = Remotes:FindFirstChild("CommF_")
-local Library = loadstring(readfile("LARPUI.lua"))()
+local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/User0145/Onion-Research/refs/heads/main/LARPUI.lua"))()
 
 --------------------------------------------------------------------------------
 -- Shared movement
