@@ -7,7 +7,19 @@ local LocalPlayer = Players.LocalPlayer
 local Remotes = ReplicatedStorage:WaitForChild("Remotes")
 local QuestRequest = Remotes:WaitForChild("QuestRequest")
 local CommF = Remotes:FindFirstChild("CommF_")
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/User0145/Onion-Research/refs/heads/main/LARPUI.lua"))()
+-- UI library: download it from GitHub (loadstring needs the source, so HttpGet first);
+-- if the download fails, fall back to LARPUI.lua in the executor workspace folder
+local LARPUI_URL = "https://raw.githubusercontent.com/User0145/Onion-Research/refs/heads/main/LARPUI.lua"
+local Library
+do
+	local ok, source = pcall(game.HttpGet, game, LARPUI_URL)
+	local loader = ok and type(source) == "string" and loadstring(source)
+	if not loader and typeof(readfile) == "function" and (typeof(isfile) ~= "function" or isfile("LARPUI.lua")) then
+		loader = loadstring(readfile("LARPUI.lua"))
+	end
+	assert(loader, "LARPUI couldn't be loaded from GitHub or LARPUI.lua")
+	Library = loader()
+end
 
 --------------------------------------------------------------------------------
 -- Shared movement
