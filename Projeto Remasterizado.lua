@@ -285,6 +285,38 @@ do
 			end
 		end
 	end
+	-- sorted by level so the quest picker dropdown reads low -> high
+	table.sort(QuestList, function(a, b)
+		if a.Level ~= b.Level then
+			return a.Level < b.Level
+		end
+		if a.Table ~= b.Table then
+			return a.Table < b.Table
+		end
+		return a.Number < b.Number
+	end)
+	for _, q in ipairs(QuestList) do
+		q.Label = ("Lv. %d | %s x%d (%s #%d)"):format(q.Level, q.Mob, q.Count, q.Table, q.Number)
+	end
+end
+
+local function questLabels()
+	local labels = {}
+	for _, q in ipairs(QuestList) do
+		table.insert(labels, q.Label)
+	end
+	if #labels == 0 then
+		labels[1] = "None"
+	end
+	return labels
+end
+
+local function questByLabel(label)
+	for _, q in ipairs(QuestList) do
+		if q.Label == label then
+			return q
+		end
+	end
 end
 
 local function enemiesFolder()
@@ -317,6 +349,8 @@ end
 local Farm = {
 	Enabled = false,
 	SkipBosses = true,
+	QuestMode = "Auto (Highest Level)", -- or "Selected Quest"
+	SelectedQuest = nil, -- a QuestList entry's Label
 	Weapon = "Combat",
 	Height = 6,
 	AutoHeight = true,
@@ -361,6 +395,17 @@ local function setStatus(text)
 end
 
 local function pickQuest(level)
+	if Farm.QuestMode == "Selected Quest" then
+		-- the user's choice only: no boss filter / refused skip / fallback to another quest
+		local q = questByLabel(Farm.SelectedQuest)
+		if not q then
+			return nil, "No quest selected"
+		end
+		if q.Level > level then
+			return nil, ("Lv. %d too low for %s (needs %d)"):format(level, q.Mob, q.Level)
+		end
+		return q
+	end
 	local best
 	for _, q in ipairs(QuestList) do
 		local refused = q.RefusedAt and os.clock() - q.RefusedAt < 120
@@ -625,10 +670,18 @@ local function farmStep()
 	end
 
 	local level = getLevel()
-	local q = pickQuest(level)
+	local q, why = pickQuest(level)
 	if not q then
-		setStatus("No quest for Lv. " .. level)
+		setStatus(why or ("No quest for Lv. " .. level))
 		return task.wait(2)
+	end
+
+	-- holding a quest for another mob than the selected one: drop it and take the selected one
+	if Farm.QuestMode == "Selected Quest" and QuestState.Active and QuestState.Mob and QuestState.Mob ~= q.Mob then
+		pcall(QuestRequest.InvokeServer, QuestRequest, "AbandonQuest")
+		QuestState.Active, QuestState.Mob = false, nil
+		setStatus("Switching to selected quest: " .. q.Name)
+		return task.wait(0.5)
 	end
 
 	if not QuestState.Active then
@@ -640,6 +693,10 @@ local function farmStep()
 			-- of retrying the refused one forever
 			if res ~= "LevelTooLow" or getLevel() >= q.Level then
 				q.RefusedAt = os.clock()
+			end
+			if Farm.QuestMode == "Selected Quest" then
+				setStatus(("Quest refused (%s): %s, retrying"):format(q.Name, tostring(res)))
+				return task.wait(3)
 			end
 			setStatus(("Quest refused (%s): %s, trying another"):format(q.Name, tostring(res)))
 			return task.wait(1)
@@ -2025,6 +2082,24 @@ FarmPanel:AddToggle({
 	Default = Farm.SkipBosses,
 	Callback = function(v)
 		Farm.SkipBosses = v
+	end,
+})
+FarmPanel:AddDropdown({
+	Name = "Quest Mode",
+	Flag = "FF_FarmPanel_QuestMode",
+	Options = { "Auto (Highest Level)", "Selected Quest" },
+	Default = Farm.QuestMode,
+	Callback = function(v)
+		Farm.QuestMode = v
+	end,
+})
+FarmPanel:AddDropdown({
+	Name = "Selected Quest",
+	Flag = "FF_FarmPanel_SelectedQuest",
+	Options = questLabels(),
+	Default = Farm.SelectedQuest,
+	Callback = function(v)
+		Farm.SelectedQuest = questByLabel(v) and v or nil
 	end,
 })
 local weaponDropdown = FarmPanel:AddDropdown({
