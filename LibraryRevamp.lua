@@ -1,6 +1,7 @@
 local Players          = game:GetService("Players")
 local TweenService     = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
+local RunService       = game:GetService("RunService")
 local SoundService     = game:GetService("SoundService")
 local TextService      = game:GetService("TextService")
 local HttpService      = game:GetService("HttpService")
@@ -113,7 +114,10 @@ local function safeCall(fn, ...)
 	end)
 end
 
+Library._guis = setmetatable({}, { __mode = "k" }) -- every ScreenGui we made (for themes)
+
 local function mountGui(gui)
+	Library._guis[gui] = true
 	if syn and syn.protect_gui then pcall(syn.protect_gui, gui) end
 	if gethui then
 		local ok = pcall(function() gui.Parent = gethui() end)
@@ -813,6 +817,116 @@ function ModuleList:Destroy()
 end
 
 --------------------------------------------------------------------------------
+-- Themes: color presets, a Custom theme built from 4 colors, and live switching.
+--   Library:SetTheme("Black Box")             -- a preset by name
+--   Library:SetTheme({ Dark = Color3.new(...) }) -- or any Theme keys
+--   Library:MakeTheme(background, rows, accent, light) -> a full theme table
+-- Switching repaints every open menu, notification, module list and the character
+-- image: each old theme color is swapped for the new one. Text and Dark (and the
+-- light pair TextLight / title text) stay the same color, as in the presets.
+--------------------------------------------------------------------------------
+local rgb = Color3.fromRGB
+Library.ThemePresets = {
+	["YoRHa"] = { -- the default: NieR's sand and dark brown
+		Backdrop = rgb(205, 200, 177), Panel = rgb(214, 209, 186), Item = rgb(181, 176, 155),
+		Dark = rgb(78, 75, 66), Header = rgb(94, 92, 85), Text = rgb(78, 75, 66),
+		TextLight = rgb(220, 215, 192), Line = rgb(165, 160, 140), Notify = rgb(246, 241, 206),
+	},
+	["Black Box"] = { -- dark mode: the menu inverted
+		Backdrop = rgb(34, 33, 30), Panel = rgb(42, 41, 37), Item = rgb(56, 54, 49),
+		Dark = rgb(214, 209, 186), Header = rgb(186, 181, 160), Text = rgb(214, 209, 186),
+		TextLight = rgb(34, 33, 30), Line = rgb(84, 81, 72), Notify = rgb(48, 46, 42),
+	},
+	["Machine Lifeform"] = { -- rusty orange
+		Backdrop = rgb(214, 190, 160), Panel = rgb(222, 200, 172), Item = rgb(192, 163, 128),
+		Dark = rgb(104, 56, 32), Header = rgb(122, 70, 42), Text = rgb(104, 56, 32),
+		TextLight = rgb(240, 222, 195), Line = rgb(176, 142, 106), Notify = rgb(250, 233, 206),
+	},
+	["Resistance Camp"] = { -- olive green
+		Backdrop = rgb(190, 196, 170), Panel = rgb(200, 206, 181), Item = rgb(166, 173, 147),
+		Dark = rgb(56, 64, 48), Header = rgb(70, 79, 60), Text = rgb(56, 64, 48),
+		TextLight = rgb(224, 228, 203), Line = rgb(150, 158, 132), Notify = rgb(238, 242, 216),
+	},
+	["Red Girls"] = { -- crimson
+		Backdrop = rgb(206, 182, 176), Panel = rgb(215, 192, 187), Item = rgb(182, 152, 146),
+		Dark = rgb(118, 30, 36), Header = rgb(104, 26, 31), Text = rgb(118, 30, 36),
+		TextLight = rgb(241, 216, 210), Line = rgb(171, 131, 125), Notify = rgb(250, 226, 220),
+	},
+	["Emil Night"] = { -- deep blue, dark mode
+		Backdrop = rgb(34, 38, 50), Panel = rgb(42, 46, 60), Item = rgb(56, 61, 78),
+		Dark = rgb(200, 206, 222), Header = rgb(176, 184, 204), Text = rgb(200, 206, 222),
+		TextLight = rgb(34, 38, 50), Line = rgb(78, 84, 104), Notify = rgb(48, 53, 70),
+	},
+	["Pod White"] = { -- clean white and grey
+		Backdrop = rgb(226, 226, 222), Panel = rgb(234, 234, 230), Item = rgb(204, 204, 199),
+		Dark = rgb(58, 58, 56), Header = rgb(72, 72, 70), Text = rgb(58, 58, 56),
+		TextLight = rgb(240, 240, 236), Line = rgb(178, 178, 173), Notify = rgb(250, 250, 246),
+	},
+}
+Library.ThemeOrder = { "YoRHa", "Black Box", "Machine Lifeform", "Resistance Camp", "Red Girls", "Emil Night", "Pod White" }
+
+-- A full theme from 4 colors: window background, option rows, accent (text, squares,
+-- hover fill) and light (text on the accent, title text).
+function Library:MakeTheme(background, rows, accent, light)
+	local white = Color3.new(1, 1, 1)
+	return {
+		Backdrop = background, Panel = background:Lerp(light, 0.08), Item = rows,
+		Dark = accent, Header = accent:Lerp(background, 0.12), Text = accent,
+		TextLight = light, Line = background:Lerp(accent, 0.25), Notify = light:Lerp(background, 0.15):Lerp(white, 0.05),
+	}
+end
+
+local THEME_KEYS = { "Dark", "TextLight", "Header", "Backdrop", "Panel", "Item", "Line", "Notify", "Text" }
+
+local function recolor(inst, map)
+	local function swap(prop)
+		local v = inst[prop]
+		local new = map[v:ToHex()]
+		if new then inst[prop] = new end
+	end
+	if inst:IsA("GuiObject") then
+		swap("BackgroundColor3")
+		if inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox") then
+			swap("TextColor3")
+			swap("TextStrokeColor3")
+			if inst:IsA("TextBox") then swap("PlaceholderColor3") end
+		elseif inst:IsA("ImageLabel") or inst:IsA("ImageButton") then
+			swap("ImageColor3")
+		end
+		if inst:IsA("ScrollingFrame") then swap("ScrollBarImageColor3") end
+	elseif inst:IsA("UIStroke") then
+		swap("Color")
+	end
+end
+
+function Library:SetTheme(theme)
+	if type(theme) == "string" then
+		self.ThemeName = theme
+		theme = self.ThemePresets[theme]
+	end
+	if type(theme) ~= "table" then return false end
+	-- old color -> new color (the first key wins when two keys share a color)
+	local map = {}
+	for _, key in ipairs(THEME_KEYS) do
+		local new = theme[key]
+		if typeof(new) == "Color3" then
+			local hex = Theme[key]:ToHex()
+			if not map[hex] then map[hex] = new end
+		end
+	end
+	for _, key in ipairs(THEME_KEYS) do
+		if typeof(theme[key]) == "Color3" then Theme[key] = theme[key] end
+	end
+	for gui in pairs(self._guis) do
+		if gui.Parent then
+			pcall(recolor, gui, map)
+			for _, d in ipairs(gui:GetDescendants()) do pcall(recolor, d, map) end
+		end
+	end
+	return true
+end
+
+--------------------------------------------------------------------------------
 -- Shared element pieces
 --------------------------------------------------------------------------------
 local ROW_H = 38
@@ -862,6 +976,11 @@ local function paint(on, texts, frames)
 	for _, f in ipairs(frames or {}) do tween(f, 0.16, { BackgroundColor3 = on and Theme.TextLight or Theme.Dark }) end
 end
 
+-- The row under the pointer (or finger): windows draw their selection cursor next
+-- to it and show its Description in the bottom bar.
+Library._hoverRow = nil
+Library._desc = setmetatable({}, { __mode = "k" }) -- [row] = description text
+
 -- NieR hover: a dark bar sweeps in from the left and the colors invert.
 local function bindHover(row, fill, onPaint, keep)
 	local state = { Hovered = false }
@@ -869,6 +988,13 @@ local function bindHover(row, fill, onPaint, keep)
 		tween(fill, 0.2, { Size = on and UDim2.fromScale(1, 1) or UDim2.new(0, 0, 1, 0) })
 		onPaint(on)
 	end
+	row.MouseEnter:Connect(function() Library._hoverRow = row end)
+	row.MouseLeave:Connect(function()
+		if Library._hoverRow == row then Library._hoverRow = nil end
+	end)
+	row.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Touch then Library._hoverRow = row end
+	end)
 	if IS_TOUCH then
 		-- Touch screens have no hover: light the row while the finger is down, then fade back.
 		row.InputBegan:Connect(function(input)
@@ -1024,6 +1150,7 @@ end
 function Tab:_help(opts, element)
 	local text = opts.Description or opts.Desc or opts.Tooltip
 	if type(text) ~= "string" or text == "" or not element then return nil end
+	Library._desc[element] = text
 	element.MouseEnter:Connect(function()
 		if not IS_TOUCH then showTip(element, text) end
 	end)
@@ -1642,6 +1769,34 @@ function Library:CreateWindow(opts)
 			Size = UDim2.fromOffset(W * 1.4, 1), Rotation = rot, Parent = decor,
 		})
 	end
+	-- NieR's faint square grid behind everything
+	local GRID = 24
+	for x = GRID, W, GRID do
+		create("Frame", {
+			BackgroundColor3 = Theme.Dark, BackgroundTransparency = 0.95, BorderSizePixel = 0,
+			Position = UDim2.fromOffset(x, 0), Size = UDim2.new(0, 1, 1, 0), Parent = decor,
+		})
+	end
+	for y = GRID, H, GRID do
+		create("Frame", {
+			BackgroundColor3 = Theme.Dark, BackgroundTransparency = 0.95, BorderSizePixel = 0,
+			Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, 0, 0, 1), Parent = decor,
+		})
+	end
+
+	-- corner brackets just outside the window (shown once it has unfolded)
+	self.Brackets = {}
+	for _, c in ipairs({ { 0, 0, -1, -1 }, { 1, 0, 1, -1 }, { 0, 1, -1, 1 }, { 1, 1, 1, 1 } }) do
+		local ax, ay, dx, dy = c[1], c[2], c[3], c[4]
+		local pos = UDim2.new(ax, dx * 6, ay, dy * 6)
+		local anchor = Vector2.new(ax, ay)
+		for _, size in ipairs({ UDim2.fromOffset(18, 2), UDim2.fromOffset(2, 18) }) do
+			table.insert(self.Brackets, create("Frame", {
+				BackgroundColor3 = Theme.Dark, BorderSizePixel = 0, AnchorPoint = anchor, Position = pos,
+				Size = size, BackgroundTransparency = 1, ZIndex = 2, Parent = holder,
+			}))
+		end
+	end
 
 	-- title bar
 	local TITLE_H = 30
@@ -1659,6 +1814,14 @@ function Library:CreateWindow(opts)
 		FontFace = Theme.Font, TextSize = 16, TextColor3 = Theme.TextLight,
 		TextXAlignment = Enum.TextXAlignment.Left, Text = self.Title, Parent = titleBar,
 	})
+	-- small square ticks before the hide button, like NieR's header readouts
+	for i = 0, 2 do
+		create("Frame", {
+			BackgroundColor3 = Theme.TextLight, BackgroundTransparency = 0.3 + i * 0.25, BorderSizePixel = 0,
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -(IS_TOUCH and 46 or 38) - i * 8, 0.5, 0),
+			Size = UDim2.fromOffset(4, 4), Parent = titleBar,
+		})
+	end
 	-- hide button (top right): a dash that inverts on hover
 	local hideBtn = create("TextButton", {
 		Name = "Hide", AutoButtonColor = false, Text = "", BackgroundColor3 = Theme.Header,
@@ -1677,7 +1840,7 @@ function Library:CreateWindow(opts)
 
 	if opts.Subtitle then
 		create("TextLabel", {
-			BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -44, 0, 0),
+			BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -70, 0, 0),
 			Size = UDim2.new(0, 160, 1, 0), FontFace = Theme.Font, TextSize = 13, TextColor3 = Theme.TextLight,
 			TextTransparency = 0.4, TextXAlignment = Enum.TextXAlignment.Right, Text = opts.Subtitle, Parent = titleBar,
 		})
@@ -1686,8 +1849,18 @@ function Library:CreateWindow(opts)
 	-- dotted borders
 	dotStrip(inner, UDim.new(0, TITLE_H + 3), 0)
 	create("Frame", { BackgroundColor3 = Theme.Line, BorderSizePixel = 0, Position = UDim2.fromOffset(0, TITLE_H + 16), Size = UDim2.new(1, 0, 0, 1), Parent = inner })
-	dotStrip(inner, UDim.new(1, -4), 1)
-	create("Frame", { BackgroundColor3 = Theme.Line, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, -17), Size = UDim2.new(1, 0, 0, 1), Parent = inner })
+	create("Frame", { BackgroundColor3 = Theme.Line, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, -19), Size = UDim2.new(1, 0, 0, 1), Parent = inner })
+	-- description bar: what the option under the pointer does (NieR's bottom help line)
+	create("Frame", {
+		BackgroundColor3 = Theme.Dark, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 10, 1, -9), Size = UDim2.fromOffset(6, 6), Parent = inner,
+	})
+	self.DescLabel = create("TextLabel", {
+		Name = "Description", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 24, 1, -2), Size = UDim2.new(1, -34, 0, 15), FontFace = Theme.Font, TextSize = 12,
+		TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+		Text = "", Parent = inner,
+	})
 
 	-- body
 	local bodyTop, bodyBottom = TITLE_H + 26, 26
@@ -1715,6 +1888,44 @@ function Library:CreateWindow(opts)
 		AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -11, 0, 4), Size = UDim2.new(0, 3, 1, -8), Parent = body,
 	})
 	self.Sidebar, self.Content = sidebar, content
+
+	-- NieR selection cursor: a small square with a tail that points at the row under
+	-- the pointer and gently bobs sideways
+	local cursor = create("Frame", {
+		Name = "Cursor", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 0.5),
+		Size = UDim2.fromOffset(16, 10), Visible = false, ZIndex = 10, Parent = content,
+	})
+	create("Frame", {
+		BackgroundColor3 = Theme.Dark, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(8, 8), ZIndex = 10, Parent = cursor,
+	})
+	create("Frame", {
+		BackgroundColor3 = Theme.Dark, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 8, 0.5, 0), Size = UDim2.fromOffset(8, 2), ZIndex = 10, Parent = cursor,
+	})
+	local lastRow, cursorY, t0 = nil, nil, os.clock()
+	self:_connect(RunService.RenderStepped:Connect(function()
+		local row = Library._hoverRow
+		local mine = self.Visible and row and row.Parent and row:IsDescendantOf(content) and row.AbsoluteSize.Y > 0
+		if row ~= lastRow then
+			lastRow = row
+			local text = row and Library._desc[row] or ""
+			if self.DescLabel.Text ~= text then
+				self.DescLabel.Text = text
+				if text ~= "" then typewrite(self.DescLabel, 0.006) end
+			end
+		end
+		if not mine then
+			cursor.Visible = false
+			cursorY = nil
+			return
+		end
+		local scale = self.UIScale.Scale > 0 and self.UIScale.Scale or 1
+		local y = (row.AbsolutePosition.Y - content.AbsolutePosition.Y + row.AbsoluteSize.Y / 2) / scale
+		cursorY = cursorY and (cursorY + (y - cursorY) * 0.35) or y -- glide between rows
+		cursor.Position = UDim2.fromOffset(1 + math.sin((os.clock() - t0) * 7) * 2, cursorY)
+		cursor.Visible = true
+	end))
 
 	-- dragging
 	local dragging, dragStart, startPos = false, nil, nil
@@ -1873,8 +2084,30 @@ function Window:SetVisible(visible)
 			if token ~= self._animToken then return end
 			sizeAll(UDim2.fromOffset(W, H), 0.3)
 			tween(self.Scan, 0.35, { BackgroundTransparency = 1 })
+			for _, b in ipairs(self.Brackets or {}) do tween(b, 0.3, { BackgroundTransparency = 0 }) end
+			-- a short NieR glitch: thin bars flicker across the panel as it settles
+			task.delay(0.12, function()
+				if token ~= self._animToken or not self.Main.Parent then return end
+				local bars = {}
+				for i = 1, 5 do
+					bars[i] = create("Frame", {
+						BackgroundColor3 = i % 2 == 0 and Theme.TextLight or Theme.Dark, BackgroundTransparency = 0.35,
+						BorderSizePixel = 0, Size = UDim2.fromOffset(math.random(40, math.floor(W * 0.6)), math.random(1, 3)),
+						Position = UDim2.fromOffset(math.random(0, W), math.random(0, H)), ZIndex = 49, Parent = self.Main,
+					})
+				end
+				for _ = 1, 6 do
+					for _, bar in ipairs(bars) do
+						bar.Position = UDim2.fromOffset(math.random(-40, W - 40), math.random(0, H))
+						bar.Visible = math.random() > 0.3
+					end
+					task.wait(0.04)
+				end
+				for _, bar in ipairs(bars) do bar:Destroy() end
+			end)
 		else
 			Sounds:Play("Close")
+			for _, b in ipairs(self.Brackets or {}) do tween(b, 0.12, { BackgroundTransparency = 1 }) end
 			tween(self.Scan, 0.15, { BackgroundTransparency = 0 })
 			sizeAll(UDim2.fromOffset(W, 2), 0.22, Enum.EasingStyle.Quart, Enum.EasingDirection.In).Completed:Wait()
 			if token ~= self._animToken then return end
@@ -1920,12 +2153,20 @@ function Window:AddTab(name)
 	create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 10), Parent = page })
 	create("UIPadding", {
 		PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 12),
-		PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 14), Parent = page,
+		PaddingLeft = UDim.new(0, 22), PaddingRight = UDim.new(0, 14), Parent = page,
 	})
 	tab.TitleLabel = create("TextLabel", {
 		Name = "Title", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 50), FontFace = Theme.Font,
 		TextSize = 30, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left,
 		Text = string.upper(name), LayoutOrder = 0, Parent = page,
+	})
+	create("Frame", {
+		BackgroundColor3 = Theme.Dark, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 0, 1, -4), Size = UDim2.fromOffset(6, 6), Parent = tab.TitleLabel,
+	})
+	create("Frame", {
+		BackgroundColor3 = Theme.Dark, BackgroundTransparency = 0.5, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.new(0, 10, 1, -6), Size = UDim2.new(1, -10, 0, 1), Parent = tab.TitleLabel,
 	})
 	tab.Page, tab.Button = page, btn
 
@@ -2588,6 +2829,51 @@ function Window:AddSettingsTab(name)
 		tab:AddToggle({
 			Text = "MENU Button", Description = "The floating button that opens the menu (for phones and tablets).", Default = true, ShowInList = false, Flag = "Ivory_MenuButton",
 			Callback = function(v) window:SetToggleButtonVisible(v) end,
+		})
+	end
+
+	-- Theme: presets plus a Custom theme from 4 hex colors
+	tab:AddSection("Theme")
+	local custom = { Background = "CDC8B1", Rows = "B5B09B", Accent = "4E4B42", Light = "DCD7C0" }
+	local themeName = "YoRHa"
+	local function hex(text, fallback)
+		local ok, c = pcall(Color3.fromHex, (tostring(text or ""):gsub("#", "")))
+		return ok and c or Color3.fromHex(fallback)
+	end
+	local function applyTheme()
+		if themeName == "Custom" then
+			Library:SetTheme(Library:MakeTheme(hex(custom.Background, "CDC8B1"), hex(custom.Rows, "B5B09B"),
+				hex(custom.Accent, "4E4B42"), hex(custom.Light, "DCD7C0")))
+			Library.ThemeName = "Custom"
+		else
+			Library:SetTheme(themeName)
+		end
+	end
+	local themeOptions = table.clone(Library.ThemeOrder)
+	table.insert(themeOptions, "Custom")
+	tab:AddDropdown({
+		Text = "Theme", Description = "The menu's colors. Custom uses the four colors below.",
+		Options = themeOptions, Default = themeName, Flag = "Ivory_Theme",
+		Callback = function(v)
+			if type(v) ~= "string" then return end
+			themeName = v
+			applyTheme()
+		end,
+	})
+	for _, part in ipairs({
+		{ "Background", "Custom Background", "The window's main color (Custom theme). A hex code like CDC8B1." },
+		{ "Rows", "Custom Rows", "The color of option rows and tab buttons (Custom theme)." },
+		{ "Accent", "Custom Accent", "Text, squares and the hover bar (Custom theme). Keep it far from Background so text stays readable." },
+		{ "Light", "Custom Light", "Text on top of the accent color and the title bar text (Custom theme)." },
+	}) do
+		local key = part[1]
+		tab:AddTextbox({
+			Text = part[2], Description = part[3], Default = custom[key], Placeholder = custom[key],
+			Flag = "Ivory_Theme" .. key,
+			Callback = function(v)
+				custom[key] = v
+				if themeName == "Custom" then applyTheme() end
+			end,
 		})
 	end
 
