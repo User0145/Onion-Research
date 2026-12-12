@@ -1,4 +1,4 @@
-local KING_LEGACY_SCRIPT = "https://raw.githubusercontent.com/umrfyn/Onion-Research/refs/heads/main/KingLegacy.lua"
+local KING_LEGACY_SCRIPT = "https://raw.githubusercontent.com/User0145/Onion-Research/refs/heads/main/KingLegacy.lua"
 
 local PlaceScripts = {
 	[89528376983973]  = "https://raw.githubusercontent.com/User0145/Onion-Research/refs/heads/main/MazePVPOPENSRC.lua",
