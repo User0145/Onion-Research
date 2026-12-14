@@ -635,6 +635,15 @@ function Library:Notify(opts, text, duration)
 		TextXAlignment = Enum.TextXAlignment.Left, Text = text, Parent = box,
 	})
 
+	-- time left: a thin bar under the note that runs out as it closes
+	local life = tonumber(opts.Duration) or 4
+	local lifeBar = create("Frame", {
+		BackgroundColor3 = Theme.Dark, BackgroundTransparency = 0.4, BorderSizePixel = 0,
+		AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 2),
+		ZIndex = 3, Parent = box,
+	})
+	tween(lifeBar, life, { Size = UDim2.new(0, 0, 0, 2) }, Enum.EasingStyle.Linear)
+
 	Sounds:Play(opts.Sound or "Notify")
 	tween(group, 0.3, { Position = UDim2.fromOffset(0, 0), GroupTransparency = 0 })
 	typewrite(label, 0.015)
@@ -862,8 +871,13 @@ Library.ThemePresets = {
 		Dark = rgb(58, 58, 56), Header = rgb(72, 72, 70), Text = rgb(58, 58, 56),
 		TextLight = rgb(240, 240, 236), Line = rgb(178, 178, 173), Notify = rgb(250, 250, 246),
 	},
+	["A2 Crimson"] = { -- dark mode: ash black and dusty rose
+		Backdrop = rgb(36, 30, 30), Panel = rgb(44, 37, 37), Item = rgb(60, 49, 49),
+		Dark = rgb(222, 196, 190), Header = rgb(206, 150, 146), Text = rgb(222, 196, 190),
+		TextLight = rgb(36, 30, 30), Line = rgb(92, 76, 76), Notify = rgb(52, 42, 42),
+	},
 }
-Library.ThemeOrder = { "YoRHa", "Black Box", "Machine Lifeform", "Resistance Camp", "Red Girls", "Emil Night", "Pod White" }
+Library.ThemeOrder = { "YoRHa", "Black Box", "Machine Lifeform", "Resistance Camp", "Red Girls", "Emil Night", "Pod White", "A2 Crimson" }
 
 -- A full theme from 4 colors: window background, option rows, accent (text, squares,
 -- hover fill) and light (text on the accent, title text).
@@ -1662,6 +1676,14 @@ function Tab:AddSection(opts)
 		BackgroundColor3 = Theme.Dark, BackgroundTransparency = 0.55, BorderSizePixel = 0,
 		AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 1), Parent = f,
 	})
+	-- three small squares at the end of the line, like the title bar readout
+	for i = 0, 2 do
+		create("Frame", {
+			BackgroundColor3 = Theme.Dark, BackgroundTransparency = 0.25 + i * 0.25, BorderSizePixel = 0,
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -i * 8, 1, -9),
+			Size = UDim2.fromOffset(4, 4), Parent = f,
+		})
+	end
 	return { Instance = f, Set = function(_, s) t.Text = string.upper(s) end }
 end
 
@@ -1740,6 +1762,11 @@ function Library:CreateWindow(opts)
 		Name = "Inner", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(W, H), ZIndex = 1, Parent = main,
 	})
+	-- crisp 1px outline around the whole window
+	create("UIStroke", {
+		Color = Theme.Dark, Transparency = 0.6, Thickness = 1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = main,
+	})
 	local scan = create("Frame", {
 		Name = "Scan", BackgroundColor3 = Theme.Header, BackgroundTransparency = 1, BorderSizePixel = 0,
 		Size = UDim2.fromScale(1, 1), ZIndex = 50, Parent = main,
@@ -1784,6 +1811,22 @@ function Library:CreateWindow(opts)
 		})
 	end
 
+	-- a faint scan line drifts down the window every few seconds (behind the rows)
+	task.spawn(function()
+		local line = create("Frame", {
+			Name = "ScanLine", BackgroundColor3 = Theme.Dark, BackgroundTransparency = 0.88, BorderSizePixel = 0,
+			Size = UDim2.new(1, 0, 0, 2), Position = UDim2.fromOffset(0, -4), Parent = decor,
+		})
+		task.wait(1.5)
+		while decor.Parent do
+			if self.Visible then
+				line.Position = UDim2.fromOffset(0, -4)
+				tween(line, 3.2, { Position = UDim2.fromOffset(0, H + 4) }, Enum.EasingStyle.Linear)
+			end
+			task.wait(5.5)
+		end
+	end)
+
 	-- corner brackets just outside the window (shown once it has unfolded)
 	self.Brackets = {}
 	for _, c in ipairs({ { 0, 0, -1, -1 }, { 1, 0, 1, -1 }, { 0, 1, -1, 1 }, { 1, 1, 1, 1 } }) do
@@ -1804,11 +1847,14 @@ function Library:CreateWindow(opts)
 		Name = "TitleBar", BackgroundColor3 = Theme.Header, BorderSizePixel = 0,
 		Size = UDim2.new(1, 0, 0, TITLE_H), Active = true, Parent = inner,
 	})
-	create("Frame", {
+	local diamond = create("Frame", {
 		Name = "Diamond", BackgroundColor3 = Theme.TextLight, BorderSizePixel = 0,
 		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 18, 0.5, 0),
 		Size = UDim2.fromOffset(10, 10), Rotation = 45, Parent = titleBar,
 	})
+	-- the diamond breathes (fades in and out, forever; it goes away with the window)
+	TweenService:Create(diamond, TweenInfo.new(1.2, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+		{ BackgroundTransparency = 0.6 }):Play()
 	self.TitleLabel = create("TextLabel", {
 		BackgroundTransparency = 1, Position = UDim2.fromOffset(34, 0), Size = UDim2.new(1, -200, 1, 0),
 		FontFace = Theme.Font, TextSize = 16, TextColor3 = Theme.TextLight,
@@ -1838,6 +1884,28 @@ function Library:CreateWindow(opts)
 	end)
 	hideBtn.MouseButton1Click:Connect(function() self:SetVisible(false) end)
 
+	-- a faint light sweeps across the title bar every few seconds, like a scan pass
+	local shimmer = create("Frame", {
+		Name = "Shimmer", BackgroundColor3 = Theme.TextLight, BorderSizePixel = 0, ZIndex = 0,
+		Position = UDim2.new(0, -120, 0, 0), Size = UDim2.new(0, 120, 1, 0), Parent = titleBar,
+	})
+	create("UIGradient", {
+		Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0.78), NumberSequenceKeypoint.new(1, 1),
+		}),
+		Parent = shimmer,
+	})
+	task.spawn(function()
+		task.wait(1.5)
+		while gui.Parent do
+			if self.Visible then
+				shimmer.Position = UDim2.new(0, -120, 0, 0)
+				tween(shimmer, 1.4, { Position = UDim2.new(1, 0, 0, 0) }, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+			end
+			task.wait(6)
+		end
+	end)
+
 	if opts.Subtitle then
 		create("TextLabel", {
 			BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -70, 0, 0),
@@ -1857,10 +1925,29 @@ function Library:CreateWindow(opts)
 	})
 	self.DescLabel = create("TextLabel", {
 		Name = "Description", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 1),
-		Position = UDim2.new(0, 24, 1, -2), Size = UDim2.new(1, -34, 0, 15), FontFace = Theme.Font, TextSize = 12,
+		Position = UDim2.new(0, 24, 1, -2), Size = UDim2.new(1, -194, 0, 15), FontFace = Theme.Font, TextSize = 12,
 		TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
 		Text = "", Parent = inner,
 	})
+
+	-- live readout at the right end of the bottom bar: frames per second and the clock
+	local readout = create("TextLabel", {
+		Name = "Readout", BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -10, 1, -2), Size = UDim2.fromOffset(150, 15), FontFace = Theme.Font, TextSize = 12,
+		TextColor3 = Theme.Text, TextTransparency = 0.4, TextXAlignment = Enum.TextXAlignment.Right, Text = "", Parent = inner,
+	})
+	do
+		local frames, acc = 0, 0
+		self:_connect(RunService.Heartbeat:Connect(function(dt)
+			if not self.Visible then return end
+			frames += 1
+			acc += dt
+			if acc >= 1 then
+				readout.Text = ("%d FPS   %s"):format(math.floor(frames / acc + 0.5), os.date("%H:%M:%S"))
+				frames, acc = 0, 0
+			end
+		end))
+	end
 
 	-- body
 	local bodyTop, bodyBottom = TITLE_H + 26, 26
@@ -2297,6 +2384,29 @@ function Window:AddTab(name)
 	return tab
 end
 
+-- NieR "print-in": each row of the page is covered by a backdrop-colored curtain that
+-- pulls back left to right, one row after another (the first 14 rows only).
+local function revealRows(page)
+	local items = {}
+	for _, child in ipairs(page:GetChildren()) do
+		if child:IsA("GuiObject") and child.Visible and (child.Name == "Row" or child.Name == "Section") then
+			table.insert(items, child)
+		end
+	end
+	table.sort(items, function(a, b) return a.LayoutOrder < b.LayoutOrder end)
+	for n = 1, math.min(#items, 14) do
+		local cover = create("Frame", {
+			Name = "Cover", BackgroundColor3 = Theme.Backdrop, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.fromScale(1, 0), Size = UDim2.fromScale(1, 1), ZIndex = 8, Parent = items[n],
+		})
+		task.delay((n - 1) * 0.03, function()
+			if cover.Parent then
+				tween(cover, 0.2, { Size = UDim2.fromScale(0, 1) }).Completed:Connect(function() cover:Destroy() end)
+			end
+		end)
+	end
+end
+
 function Window:SelectTab(tab, silent)
 	if self.ActiveTab == tab then return end
 	local prev = self.ActiveTab
@@ -2310,7 +2420,10 @@ function Window:SelectTab(tab, silent)
 	tab.Page.Position = UDim2.fromOffset(14, 0)
 	tween(tab.Page, 0.25, { Position = UDim2.fromOffset(0, 0) })
 	typewrite(tab.TitleLabel, 0.03)
-	if not silent then Sounds:Play("Tab") end
+	if not silent then
+		Sounds:Play("Tab")
+		revealRows(tab.Page)
+	end
 end
 
 function Window:Destroy()
