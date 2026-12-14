@@ -3173,4 +3173,67 @@ do
 	end
 end
 
+-- Locked elements ---------------------------------------------------------------
+-- Any Button / Toggle / Slider / Dropdown / Textbox / Keybind can be locked: it stays
+-- visible, but a striped cover sits on top so it can't be clicked, dragged or typed in.
+--   Tab:AddButton({ Text = "Sea 2", Locked = true, LockedText = "UNDER DEVELOPMENT",
+--                   LockedReason = "Not finished yet." })
+--   element:SetLocked(true [, text, reason])   element:SetLocked(false)   element:IsLocked()
+-- Clicking a locked element shows LockedReason as a notification (when given).
+local function attachLock(el, opts)
+	if type(el) ~= "table" or typeof(el.Instance) ~= "Instance" then return el end
+	local row = el.Instance
+	local cover, coverText
+	local reason = opts.LockedReason
+	function el:SetLocked(on, text, why)
+		if why ~= nil then reason = why end
+		if not on then
+			if cover then cover.Visible = false end
+			return self
+		end
+		if not cover then
+			cover = create("TextButton", {
+				Name = "IvoryLock", AutoButtonColor = false, Active = true, Text = "",
+				BackgroundColor3 = Theme.Dark, BackgroundTransparency = 0.35, BorderSizePixel = 0,
+				Size = UDim2.fromScale(1, 1), ZIndex = 50, Parent = row,
+			})
+			create("UIGradient", {
+				Rotation = 90,
+				Transparency = NumberSequence.new({
+					NumberSequenceKeypoint.new(0, 0.15), NumberSequenceKeypoint.new(1, 0.45),
+				}),
+				Parent = cover,
+			})
+			coverText = create("TextLabel", {
+				BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5),
+				Position = UDim2.new(1, -12, 0.5, 0), Size = UDim2.new(1, -24, 1, 0),
+				FontFace = Theme.FontBold, TextSize = 12, TextColor3 = Theme.TextLight,
+				TextXAlignment = Enum.TextXAlignment.Right, ZIndex = 51, Parent = cover,
+			})
+			cover.MouseButton1Click:Connect(function()
+				Sounds:Play("Close")
+				if reason and reason ~= "" then
+					Library:Notify({ Title = "Locked", Text = reason, Duration = 4 })
+				end
+			end)
+		end
+		coverText.Text = "\u{25C6} " .. string.upper(text or opts.LockedText or "Locked")
+		cover.Visible = true
+		return self
+	end
+	function el:IsLocked()
+		return cover ~= nil and cover.Visible
+	end
+	if opts.Locked then el:SetLocked(true) end
+	return el
+end
+for _, name in ipairs({ "AddButton", "AddToggle", "AddSlider", "AddDropdown", "AddTextbox", "AddKeybind" }) do
+	local orig = Tab[name]
+	if orig then
+		Tab[name] = function(self, opts, ...)
+			return attachLock(orig(self, opts, ...), type(opts) == "table" and opts or {})
+		end
+	end
+end
+
 return Library
