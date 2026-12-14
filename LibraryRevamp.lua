@@ -1876,6 +1876,35 @@ function Library:CreateWindow(opts)
 	create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 16), Parent = sidebar })
 	create("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8), Parent = sidebar })
 
+	-- Search: type to show only the options whose name (or description) matches, in
+	-- every tab. Tabs without a match fade; clear the box to show everything again.
+	if opts.Search ~= false then
+		local searchRow = create("Frame", {
+			Name = "Search", BackgroundColor3 = Theme.Item, BorderSizePixel = 0, Size = UDim2.new(1, -22, 0, 30),
+			LayoutOrder = -1, Parent = sidebar,
+		})
+		create("Frame", { -- magnifier: a ring and a handle, drawn with frames
+			BackgroundTransparency = 1, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 10, 0.5, -1),
+			Size = UDim2.fromOffset(10, 10), Parent = searchRow,
+		}, {
+			create("UICorner", { CornerRadius = UDim.new(1, 0) }),
+			create("UIStroke", { Color = Theme.Dark, Thickness = 2 }),
+		})
+		create("Frame", {
+			BackgroundColor3 = Theme.Dark, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0, 22, 0.5, 5), Size = UDim2.fromOffset(6, 2), Rotation = 45, Parent = searchRow,
+		})
+		self.SearchBox = create("TextBox", {
+			BackgroundTransparency = 1, Position = UDim2.fromOffset(32, 0), Size = UDim2.new(1, -40, 1, 0),
+			FontFace = Theme.Font, TextSize = 14, TextColor3 = Theme.Text, PlaceholderText = "SEARCH...",
+			PlaceholderColor3 = Theme.Line, Text = "", ClearTextOnFocus = false,
+			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Parent = searchRow,
+		})
+		self.SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+			self:Search(self.SearchBox.Text)
+		end)
+	end
+
 	create("Frame", { BackgroundColor3 = Theme.Line, BorderSizePixel = 0, Position = UDim2.new(0, SW, 0, -9), Size = UDim2.new(0, 3, 1, 18), Parent = body })
 	create("Frame", { BackgroundColor3 = Theme.Line, BackgroundTransparency = 0.35, BorderSizePixel = 0, Position = UDim2.new(0, SW + 12, 0, -9), Size = UDim2.new(0, 1, 1, 18), Parent = body })
 
@@ -2116,6 +2145,81 @@ function Window:SetVisible(visible)
 			self.Holder.Visible = false
 		end
 	end)
+end
+
+-- Shows only the options matching `query` (name or description, any case) in every
+-- tab. Sections stay when one of their options matches. "" shows everything again.
+local function searchText(item)
+	local parts = {}
+	if item:IsA("TextLabel") then table.insert(parts, item.Text) end
+	if Library._desc[item] then table.insert(parts, Library._desc[item]) end
+	for _, d in ipairs(item:GetDescendants()) do
+		if d:IsA("TextLabel") and (d.Name == "Label" or item.Name == "Section") then
+			table.insert(parts, d.Text)
+		elseif d:IsA("TextButton") and Library._desc[d] then
+			table.insert(parts, Library._desc[d])
+		end
+		if Library._desc[d] then table.insert(parts, Library._desc[d]) end
+	end
+	return string.lower(table.concat(parts, " "))
+end
+
+function Window:Search(query)
+	query = string.lower(tostring(query or "")):gsub("^%s+", ""):gsub("%s+$", "")
+	local searching = query ~= ""
+	-- remember what the script itself had hidden, so clearing the box doesn't unhide it
+	if searching and not self._searchSaved then
+		self._searchSaved = {}
+		for _, tab in ipairs(self.Tabs) do
+			for _, item in ipairs(tab.Page:GetChildren()) do
+				if item:IsA("GuiObject") and item ~= tab.TitleLabel then self._searchSaved[item] = item.Visible end
+			end
+		end
+	end
+	local firstHit
+	for _, tab in ipairs(self.Tabs) do
+		local hits = 0
+		local items = {}
+		for _, item in ipairs(tab.Page:GetChildren()) do
+			if item:IsA("GuiObject") and item ~= tab.TitleLabel then table.insert(items, item) end
+		end
+		table.sort(items, function(a, b) return a.LayoutOrder < b.LayoutOrder end)
+		local section, sectionHit = nil, false
+		local function closeSection()
+			if section then section.Visible = sectionHit end
+		end
+		for _, item in ipairs(items) do
+			local saved = self._searchSaved and self._searchSaved[item]
+			if not searching then
+				if saved ~= nil then item.Visible = saved end
+			elseif item.Name == "Section" then
+				closeSection()
+				section, sectionHit = item, false
+				-- a matching section name shows its whole section
+				if searchText(item):find(query, 1, true) then sectionHit = "all" end
+			else
+				local match = saved ~= false and (sectionHit == "all" or searchText(item):find(query, 1, true) ~= nil)
+				item.Visible = match
+				if match then
+					hits += 1
+					if sectionHit ~= "all" then sectionHit = true end
+				end
+			end
+		end
+		if searching then closeSection() end
+		if tab.Button then -- tabs with no match fade out while searching
+			if tab._searchBase == nil then tab._searchBase = tab.Button.BackgroundTransparency end
+			tab.Button.BackgroundTransparency = (searching and hits == 0) and 0.6 or tab._searchBase
+			if not searching then tab._searchBase = nil end
+		end
+		if hits > 0 and not firstHit then firstHit = tab end
+		tab.SearchHits = hits
+	end
+	if not searching then
+		self._searchSaved = nil
+	elseif firstHit and (not self.ActiveTab or (self.ActiveTab.SearchHits or 0) == 0) then
+		self:SelectTab(firstHit, true)
+	end
 end
 
 function Window:Toggle() self:SetVisible(not self.Visible) end
