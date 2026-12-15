@@ -2377,7 +2377,16 @@ function Window:AddTab(name)
 		end
 	end
 
-	btn.MouseButton1Click:Connect(function() window:SelectTab(tab) end)
+	btn.MouseButton1Click:Connect(function()
+		if tab.Locked then
+			Sounds:Play("Close")
+			if tab.LockedReason and tab.LockedReason ~= "" then
+				Library:Notify({ Title = "Locked", Text = tab.LockedReason, Duration = 4 })
+			end
+			return
+		end
+		window:SelectTab(tab)
+	end)
 
 	table.insert(self.Tabs, tab)
 	if #self.Tabs == 1 then self:SelectTab(tab, true) end
@@ -2408,7 +2417,7 @@ local function revealRows(page)
 end
 
 function Window:SelectTab(tab, silent)
-	if self.ActiveTab == tab then return end
+	if self.ActiveTab == tab or (tab and tab.Locked) then return end
 	local prev = self.ActiveTab
 	self.ActiveTab = tab
 	if prev then
@@ -3340,6 +3349,42 @@ local function attachLock(el, opts)
 	if opts.Locked then el:SetLocked(true) end
 	return el
 end
+-- Locked tabs -------------------------------------------------------------------
+-- A whole tab can be locked: its sidebar button gets a "◆ LOCKED" badge and can't be
+-- opened (clicking it shows the reason). If it is the open tab, the first unlocked
+-- tab opens instead.
+--   tab:SetLocked(true [, text, reason])   tab:SetLocked(false)   tab:IsLocked()
+function Tab:SetLocked(on, text, why)
+	self.Locked = on and true or false
+	if why ~= nil then self.LockedReason = why end
+	local btn = self.Button
+	if typeof(btn) ~= "Instance" then return self end
+	if not self._lockBadge then
+		self._lockBadge = create("TextLabel", {
+			Name = "IvoryTabLock", AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0),
+			Size = UDim2.fromOffset(74, 18), BackgroundColor3 = Theme.Dark, BackgroundTransparency = 0.1,
+			BorderSizePixel = 0, FontFace = Theme.FontBold, TextSize = 11, TextColor3 = Theme.TextLight,
+			ZIndex = 6, Parent = btn,
+		})
+	end
+	self._lockBadge.Text = "\u{25C6} " .. string.upper(text or "Locked")
+	self._lockBadge.Visible = self.Locked
+	btn.BackgroundTransparency = self.Locked and 0.35 or 0
+	local window = self.Window
+	if self.Locked and window and window.ActiveTab == self then
+		for _, other in ipairs(window.Tabs) do
+			if other ~= self and not other.Locked then
+				window:SelectTab(other)
+				break
+			end
+		end
+	end
+	return self
+end
+function Tab:IsLocked()
+	return self.Locked == true
+end
+
 for _, name in ipairs({ "AddButton", "AddToggle", "AddSlider", "AddDropdown", "AddTextbox", "AddKeybind" }) do
 	local orig = Tab[name]
 	if orig then
