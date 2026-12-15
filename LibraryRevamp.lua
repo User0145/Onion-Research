@@ -35,6 +35,10 @@ local Theme = {
 }
 Library.Theme = Theme
 
+-- Muted (placeholder text) follows the other colors unless a theme sets its own.
+local function mutedOf(t) return t.Item:Lerp(t.Text, 0.55) end
+Theme.Muted = mutedOf(Theme)
+
 -- Fonts are Font objects (FontFace), so custom font files work too.
 local function makeFont(source, weight)
 	local family = source
@@ -886,8 +890,13 @@ Library.ThemePresets = {
 		Dark = rgb(222, 196, 190), Header = rgb(206, 150, 146), Text = rgb(222, 196, 190),
 		TextLight = rgb(36, 30, 30), Line = rgb(92, 76, 76), Notify = rgb(52, 42, 42),
 	},
+	["A1"] = { -- from A1's look: silver hair, black outfit, red accent
+		Backdrop = rgb(224, 217, 208), Panel = rgb(233, 227, 219), Item = rgb(199, 188, 178),
+		Dark = rgb(38, 40, 40), Header = rgb(124, 20, 26), Text = rgb(38, 40, 40),
+		TextLight = rgb(243, 238, 230), Line = rgb(175, 160, 148), Notify = rgb(249, 245, 239),
+	},
 }
-Library.ThemeOrder = { "YoRHa", "Black Box", "Machine Lifeform", "Resistance Camp", "Red Girls", "Emil Night", "Pod White", "A2 Crimson" }
+Library.ThemeOrder = { "YoRHa", "Black Box", "Machine Lifeform", "Resistance Camp", "Red Girls", "Emil Night", "Pod White", "A2 Crimson", "A1" }
 
 -- A full theme from 4 colors: window background, option rows, accent (text, squares,
 -- hover fill) and light (text on the accent, title text).
@@ -900,7 +909,7 @@ function Library:MakeTheme(background, rows, accent, light)
 	}
 end
 
-local THEME_KEYS = { "Dark", "TextLight", "Header", "Backdrop", "Panel", "Item", "Line", "Notify", "Text" }
+local THEME_KEYS = { "Dark", "TextLight", "Header", "Backdrop", "Panel", "Item", "Line", "Notify", "Text", "Muted" }
 
 local function recolor(inst, map)
 	local function swap(prop)
@@ -929,6 +938,10 @@ function Library:SetTheme(theme)
 		theme = self.ThemePresets[theme]
 	end
 	if type(theme) ~= "table" then return false end
+	if typeof(theme.Muted) ~= "Color3" then
+		theme = table.clone(theme)
+		theme.Muted = mutedOf({ Item = theme.Item or Theme.Item, Text = theme.Text or Theme.Text })
+	end
 	-- old color -> new color (the first key wins when two keys share a color)
 	local map = {}
 	for _, key in ipairs(THEME_KEYS) do
@@ -955,10 +968,24 @@ end
 --------------------------------------------------------------------------------
 local ROW_H = 38
 
+-- Light from above: darkens a surface a little toward the bottom. It multiplies the
+-- color under it, so themes keep working.
+local function shade(parent, amount)
+	local low = 1 - amount
+	create("UIGradient", { Rotation = 90, Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.new(1, 1, 1)), ColorSequenceKeypoint.new(1, Color3.new(low, low, low)),
+	}), Parent = parent })
+end
+
 local function makeRow(parent, height)
 	local row = create("TextButton", {
 		Name = "Row", AutoButtonColor = false, Text = "", BackgroundColor3 = Theme.Item,
 		BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, height or ROW_H), ClipsDescendants = true, Parent = parent,
+	})
+	shade(row, 0.05)
+	create("Frame", { -- thin bottom edge
+		BackgroundColor3 = Theme.Dark, BackgroundTransparency = 0.82, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1),
+		Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 1), Parent = row,
 	})
 	local fill = create("Frame", {
 		Name = "Fill", BackgroundColor3 = Theme.Dark, BorderSizePixel = 0,
@@ -1216,9 +1243,24 @@ function Tab:AddButton(opts)
 	opts = type(opts) == "table" and opts or { Text = tostring(opts) }
 	local row, fill = self:_row()
 	local sq = makeSquare(row)
-	local label = makeLabel(row, opts.Text or "Button", 38, 12)
+	local label = makeLabel(row, opts.Text or "Button", 38, 36)
+	-- arrow at the right: this row does something when you click it
+	local arrow = create("Frame", {
+		Name = "Arrow", BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -16, 0.5, 0), Size = UDim2.fromOffset(8, 12), ZIndex = 2, Parent = row,
+	})
+	local bars = {}
+	for i = 0, 1 do
+		bars[i + 1] = create("Frame", {
+			BackgroundColor3 = Theme.Dark, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.new(0.5, 0, 0.5, i == 0 and -2 or 2), Size = UDim2.fromOffset(8, 2), Rotation = i == 0 and 45 or -45, ZIndex = 2, Parent = arrow,
+		})
+	end
 
-	bindHover(row, fill, function(on) paint(on, { label }, { sq }) end)
+	bindHover(row, fill, function(on)
+		paint(on, { label }, { sq, bars[1], bars[2] })
+		tween(arrow, 0.2, { Position = UDim2.new(1, on and -11 or -16, 0.5, 0) })
+	end)
 	row.MouseButton1Click:Connect(function()
 		Sounds:Play("Click")
 		flash(row)
@@ -1242,19 +1284,42 @@ function Tab:AddToggle(opts)
 		BackgroundColor3 = Theme.TextLight, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(0, 0), ZIndex = 3, Parent = sq,
 	})
-	local label = makeLabel(row, opts.Text or "Toggle")
-	local status = makeRightText(row, "OFF")
+	local label = makeLabel(row, opts.Text or "Toggle", 38, 72)
+	-- switch at the right: filled with the knob to the right = on, empty = off
+	local switch = create("Frame", {
+		Name = "Switch", BackgroundColor3 = Theme.Dark, BackgroundTransparency = 1, BorderSizePixel = 0,
+		AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(38, 16), ZIndex = 2, Parent = row,
+	})
+	local switchLine = create("UIStroke", { Color = Theme.Dark, Thickness = 1, Transparency = 0.45, Parent = switch })
+	local knob = create("Frame", {
+		BackgroundColor3 = Theme.Dark, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 3, 0.5, 0), Size = UDim2.fromOffset(12, 10), ZIndex = 3, Parent = switch,
+	})
+	-- bar on the left edge while on, so active options stand out when you scan the page
+	local edge = create("Frame", {
+		Name = "Edge", BackgroundColor3 = Theme.Dark, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.fromScale(0, 0.5), Size = UDim2.new(0, 3, 0, 0), ZIndex = 2, Parent = row,
+	})
 	local lit = false
 
 	local function render(instant)
-		status.Text = state and "ON" or "OFF"
-		tween(check, instant and 0 or 0.18, { Size = state and UDim2.fromOffset(10, 10) or UDim2.fromOffset(0, 0) }, Enum.EasingStyle.Back)
+		local t = instant and 0 or 0.18
+		local front, back = lit and Theme.TextLight or Theme.Dark, lit and Theme.Dark or Theme.TextLight
+		tween(check, t, { Size = state and UDim2.fromOffset(10, 10) or UDim2.fromOffset(0, 0) }, Enum.EasingStyle.Back)
+		tween(switch, t, { BackgroundColor3 = front, BackgroundTransparency = state and 0 or 1 })
+		tween(switchLine, t, { Color = front, Transparency = state and 0 or 0.45 })
+		tween(knob, t, {
+			Position = UDim2.new(0, state and 23 or 3, 0.5, 0), BackgroundColor3 = state and back or front,
+			BackgroundTransparency = state and 0 or 0.45,
+		})
+		tween(edge, t, { Size = UDim2.new(0, 3, state and 1 or 0, 0), BackgroundColor3 = front })
 	end
 
 	bindHover(row, fill, function(on)
 		lit = on
-		paint(on, { label, status }, { sq })
+		paint(on, { label }, { sq })
 		tween(check, 0.16, { BackgroundColor3 = on and Theme.Dark or Theme.TextLight })
+		render()
 	end)
 
 	-- show in the window's module list while ON (opt out with ShowInList = false)
@@ -1318,17 +1383,17 @@ function Tab:AddSlider(opts)
 		Name = "Track", BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.new(1, -18, 0.5, 0), Size = UDim2.fromOffset(TRACK_W, 18), ZIndex = 2, Parent = row,
 	})
-	local TICKS = math.max(8, math.floor(TRACK_W / 4))
+	local TICKS = math.max(8, math.floor(TRACK_W / 5))
 	local ticks = {}
 	for i = 1, TICKS do
 		ticks[i] = create("Frame", {
 			BackgroundColor3 = Theme.Dark, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
-			Position = UDim2.new((i - 1) / (TICKS - 1), 0, 0.5, 0), Size = UDim2.fromOffset(1, 2), ZIndex = 2, Parent = track,
+			Position = UDim2.new((i - 1) / (TICKS - 1), 0, 0.5, 0), Size = UDim2.fromOffset(2, 2), ZIndex = 2, Parent = track,
 		})
 	end
 	local marker = create("Frame", {
 		BackgroundColor3 = Theme.Dark, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(2, 18), ZIndex = 3, Parent = track,
+		Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(4, 18), ZIndex = 3, Parent = track,
 	})
 	local hit = create("TextButton", {
 		Text = "", BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5),
@@ -1340,7 +1405,7 @@ function Tab:AddSlider(opts)
 		local r = (max == min) and 0 or (value - min) / (max - min)
 		local col = lit and Theme.TextLight or Theme.Dark
 		for i, t in ipairs(ticks) do
-			t.Size = ((i - 1) / (TICKS - 1) <= r) and UDim2.fromOffset(1, 12) or UDim2.fromOffset(1, 2)
+			t.Size = ((i - 1) / (TICKS - 1) <= r) and UDim2.fromOffset(2, 10) or UDim2.fromOffset(2, 2)
 			t.BackgroundColor3 = col
 		end
 		marker.Position = UDim2.fromScale(r, 0.5)
@@ -1554,7 +1619,7 @@ function Tab:AddTextbox(opts)
 		BackgroundColor3 = Theme.TextLight, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(width, 24), FontFace = Theme.Font,
 		TextSize = 15, TextColor3 = Theme.Text, PlaceholderText = opts.Placeholder or "...",
-		PlaceholderColor3 = Theme.Line, Text = opts.Default or "", ClearTextOnFocus = false,
+		PlaceholderColor3 = Theme.Muted, Text = opts.Default or "", ClearTextOnFocus = false,
 		TextXAlignment = Enum.TextXAlignment.Left, ClipsDescendants = true, ZIndex = 2, Parent = row,
 	})
 	create("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6), Parent = box })
@@ -1670,31 +1735,37 @@ end
 function Tab:AddSection(opts)
 	local text = type(opts) == "table" and opts.Text or tostring(opts)
 	local f = create("Frame", {
-		Name = "Section", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 28),
+		Name = "Section", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 32),
 		LayoutOrder = self:_nextOrder(), Parent = self.Page,
 	})
 	create("Frame", {
 		BackgroundColor3 = Theme.Dark, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.new(0, 8, 0.5, -2), Size = UDim2.fromOffset(7, 7), Rotation = 45, Parent = f,
+		Position = UDim2.new(0, 7, 0.5, 2), Size = UDim2.fromOffset(8, 8), Rotation = 45, Parent = f,
 	})
 	local t = create("TextLabel", {
-		BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 0), Size = UDim2.new(1, -20, 1, -4),
-		FontFace = Theme.FontBold, TextSize = 14, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left,
-		Text = string.upper(text), Parent = f,
+		BackgroundTransparency = 1, Position = UDim2.fromOffset(20, 2), Size = UDim2.new(1, -20, 1, 0),
+		FontFace = Theme.FontBold, TextSize = 15, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd, Text = "", Parent = f,
 	})
-	create("Frame", {
-		BackgroundColor3 = Theme.Dark, BackgroundTransparency = 0.55, BorderSizePixel = 0,
-		AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 1), Parent = f,
+	local line = create("Frame", {
+		BackgroundColor3 = Theme.Dark, BackgroundTransparency = 0.6, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5), Parent = f,
 	})
 	-- three small squares at the end of the line, like the title bar readout
 	for i = 0, 2 do
 		create("Frame", {
 			BackgroundColor3 = Theme.Dark, BackgroundTransparency = 0.25 + i * 0.25, BorderSizePixel = 0,
-			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -i * 8, 1, -9),
+			AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -i * 8, 0.5, 2),
 			Size = UDim2.fromOffset(4, 4), Parent = f,
 		})
 	end
-	return { Instance = f, Set = function(_, s) t.Text = string.upper(s) end }
+	-- the line starts where the title ends
+	local function setText(str)
+		t.Text = string.upper(tostring(str))
+		local used = 20 + math.ceil(measureText(t.Text, 15, Theme.FontBold).X) + 12
+		line.Position, line.Size = UDim2.new(1, -28, 0.5, 2), UDim2.new(1, -(used + 28), 0, 1)
+	end
+	setText(text)
+	return { Instance = f, Set = function(_, str) setText(str) end }
 end
 
 -- Ready-made sound controls for a settings tab.
@@ -1730,8 +1801,9 @@ function Library:CreateWindow(opts)
 		Library:ShowLoading(lo)
 	end
 	local self = setmetatable({}, Window)
+	if not Library.ThemeName then Theme.Muted = mutedOf(Theme) end -- Library.Theme may have been edited
 	self.Title = opts.Title or "Label"
-	self.Size = opts.Size or Vector2.new(640, 420)
+	self.Size = opts.Size or Vector2.new(680, 460)
 	self.SidebarWidth = opts.SidebarWidth or 190
 	self.ToggleKey = opts.ToggleKey or Enum.KeyCode.RightShift
 	self.FreeShiftLock = opts.FreeShiftLock ~= false
@@ -1766,14 +1838,22 @@ function Library:CreateWindow(opts)
 		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(W, H), Visible = false, Parent = gui,
 	})
 	local shadow = create("Frame", {
-		Name = "Shadow", BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.78,
-		BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 6, 0.5, 6),
+		Name = "Shadow", BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.94,
+		BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 6),
 		Size = UDim2.fromOffset(W, H), ZIndex = 0, Parent = holder,
 	})
+	for i = 1, 7 do -- soft edge: thin layers, each a little wider
+		local spread = i * 4
+		create("Frame", {
+			BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.97, BorderSizePixel = 0,
+			Position = UDim2.fromOffset(-spread, -spread), Size = UDim2.new(1, spread * 2, 1, spread * 2), Parent = shadow,
+		}, { create("UICorner", { CornerRadius = UDim.new(0, spread) }) })
+	end
 	local main = create("Frame", {
 		Name = "Main", BackgroundColor3 = Theme.Backdrop, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(W, H), ClipsDescendants = true, ZIndex = 1, Parent = holder,
 	})
+	shade(main, 0.08)
 	local inner = create("Frame", {
 		Name = "Inner", BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5),
 		Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(W, H), ZIndex = 1, Parent = main,
@@ -1858,11 +1938,12 @@ function Library:CreateWindow(opts)
 	end
 
 	-- title bar
-	local TITLE_H = 30
+	local TITLE_H = 34
 	local titleBar = create("Frame", {
 		Name = "TitleBar", BackgroundColor3 = Theme.Header, BorderSizePixel = 0,
 		Size = UDim2.new(1, 0, 0, TITLE_H), Active = true, Parent = inner,
 	})
+	shade(titleBar, 0.16)
 	local diamond = create("Frame", {
 		Name = "Diamond", BackgroundColor3 = Theme.TextLight, BorderSizePixel = 0,
 		AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 18, 0.5, 0),
@@ -1873,7 +1954,7 @@ function Library:CreateWindow(opts)
 		{ BackgroundTransparency = 0.6 }):Play()
 	self.TitleLabel = create("TextLabel", {
 		BackgroundTransparency = 1, Position = UDim2.fromOffset(34, 0), Size = UDim2.new(1, -200, 1, 0),
-		FontFace = Theme.Font, TextSize = 16, TextColor3 = Theme.TextLight,
+		FontFace = Theme.FontBold, TextSize = 17, TextColor3 = Theme.TextLight,
 		TextXAlignment = Enum.TextXAlignment.Left, Text = self.Title, Parent = titleBar,
 	})
 	-- small square ticks before the hide button, like NieR's header readouts
@@ -1886,8 +1967,8 @@ function Library:CreateWindow(opts)
 	end
 	-- hide button (top right): a dash that inverts on hover
 	local hideBtn = create("TextButton", {
-		Name = "Hide", AutoButtonColor = false, Text = "", BackgroundColor3 = Theme.Header,
-		BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -4, 0.5, 0),
+		Name = "Hide", AutoButtonColor = false, Text = "", BackgroundTransparency = 1,
+		BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -5, 0.5, 0),
 		Size = UDim2.fromOffset(IS_TOUCH and 34 or 26, IS_TOUCH and 26 or 22), Parent = titleBar,
 	})
 	local hideFill = create("Frame", { BackgroundColor3 = Theme.TextLight, BorderSizePixel = 0, Size = UDim2.new(0, 0, 1, 0), Parent = hideBtn })
@@ -1976,7 +2057,7 @@ function Library:CreateWindow(opts)
 		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 0,
 		ScrollingDirection = Enum.ScrollingDirection.Y, Parent = body,
 	})
-	create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 16), Parent = sidebar })
+	create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 11), Parent = sidebar })
 	create("UIPadding", { PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8), Parent = sidebar })
 
 	-- Search: type to show only the options whose name (or description) matches, in
@@ -2000,7 +2081,7 @@ function Library:CreateWindow(opts)
 		self.SearchBox = create("TextBox", {
 			BackgroundTransparency = 1, Position = UDim2.fromOffset(32, 0), Size = UDim2.new(1, -40, 1, 0),
 			FontFace = Theme.Font, TextSize = 14, TextColor3 = Theme.Text, PlaceholderText = "SEARCH...",
-			PlaceholderColor3 = Theme.Line, Text = "", ClearTextOnFocus = false,
+			PlaceholderColor3 = Theme.Muted, Text = "", ClearTextOnFocus = false,
 			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Parent = searchRow,
 		})
 		self.SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
@@ -2345,6 +2426,7 @@ function Window:AddTab(name)
 		Name = "Tab_" .. name, AutoButtonColor = false, Text = "", BackgroundColor3 = Theme.Item,
 		BorderSizePixel = 0, Size = UDim2.new(1, -22, 0, 36), LayoutOrder = #self.Tabs + 1, Parent = self.Sidebar,
 	})
+	shade(btn, 0.05)
 	local fill = create("Frame", { BackgroundColor3 = Theme.Dark, BorderSizePixel = 0, Size = UDim2.new(0, 0, 1, 0), Parent = btn })
 	local sq = makeSquare(btn)
 	local lbl = makeLabel(btn, string.upper(name), 38, 8)
@@ -2357,7 +2439,7 @@ function Window:AddTab(name)
 		ScrollBarImageColor3 = Theme.Dark, ScrollingDirection = Enum.ScrollingDirection.Y,
 		VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar, Visible = false, Parent = self.Content,
 	})
-	create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 10), Parent = page })
+	create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 7), Parent = page })
 	create("UIPadding", {
 		PaddingTop = UDim.new(0, 2), PaddingBottom = UDim.new(0, 12),
 		PaddingLeft = UDim.new(0, 22), PaddingRight = UDim.new(0, 14), Parent = page,
@@ -2367,6 +2449,15 @@ function Window:AddTab(name)
 		TextSize = 30, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left,
 		Text = string.upper(name), LayoutOrder = 0, Parent = page,
 	})
+	-- NieR's faint second copy of a title, down and to the right
+	local ghost = create("TextLabel", {
+		Name = "Ghost", BackgroundTransparency = 1, Position = UDim2.fromOffset(4, 4), Size = UDim2.fromScale(1, 1), FontFace = Theme.Font,
+		TextSize = 30, TextColor3 = Theme.Text, TextTransparency = 0.82, TextXAlignment = Enum.TextXAlignment.Left,
+		Text = tab.TitleLabel.Text, Parent = tab.TitleLabel,
+	})
+	for _, prop in ipairs({ "Text", "MaxVisibleGraphemes" }) do
+		tab.TitleLabel:GetPropertyChangedSignal(prop):Connect(function() ghost[prop] = tab.TitleLabel[prop] end)
+	end
 	create("Frame", {
 		BackgroundColor3 = Theme.Dark, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 1),
 		Position = UDim2.new(0, 0, 1, -4), Size = UDim2.fromOffset(6, 6), Parent = tab.TitleLabel,
@@ -3297,7 +3388,7 @@ function Window:AddSettingsTab(name)
 end
 
 --------------------------------------------------------------------------------
--- Loading screen: black -> glitching letters -> white blocks -> the title over a
+-- Loading screen: boot text -> glitching letters -> white blocks -> the title over a
 -- night field of lights -> loading bar -> "Press Any Button". Everything is drawn
 -- with frames and text, so no images are needed.
 --   Library:ShowLoading({ Title = "My Script", Steps = { { "Loading data", fn } } })
@@ -3308,6 +3399,7 @@ do
 	local IVORY, INK = Color3.fromRGB(243, 240, 226), Color3.fromRGB(22, 23, 34)
 	local TAN, GOLD = Color3.fromRGB(176, 168, 146), Color3.fromRGB(226, 224, 178)
 	local STAGE_W, STAGE_H = 1000, 600
+	local TITLE_Y, PROMPT_Y = 263, 441 -- on the stage
 	local NOISE = { "-", "=", "/", "\\", "|", "_", ":", ".", "#", "+" }
 	local FILES = { "LoadBoot", "LoadReveal", "LoadStart", "LoadAmbience" }
 
@@ -3378,67 +3470,185 @@ do
 		end,
 	}
 
-	-- backdrop: night sky, horizon glow, a field of lights, big faint rings ----------
-	local function buildField(root, light)
+	-- backdrop: night sky, an old shelter, a bed of glowing flowers, and a frame of vines
+	-- with a lily. Vines and shelter are drawn in a 1600 x 900 space, pinned to the left or
+	-- right edge of the screen.
+
+	-- a brush stroke along a bezier curve: c = { x0,y0, x1,y1, x2,y2, x3,y3, startWidth, middleWidth, endWidth }
+	local function stroke(parent, c, color, offsetX)
+		local function at(t)
+			local u = 1 - t
+			local a, b, d, e = u * u * u, 3 * u * u * t, 3 * u * t * t, t * t * t
+			return Vector2.new(a * c[1] + b * c[3] + d * c[5] + e * c[7] - offsetX, a * c[2] + b * c[4] + d * c[6] + e * c[8])
+		end
+		local length, last = 0, at(0)
+		for i = 1, 12 do
+			local p = at(i / 12)
+			length += (p - last).Magnitude
+			last = p
+		end
+		local n = math.clamp(math.ceil(length / (IS_TOUCH and 16 or 8)), 6, 56)
+		last = at(0)
+		for i = 1, n do
+			local p, t = at(i / n), (i - 0.5) / n
+			local k = math.sin(t * math.pi)
+			local width = c[9] + (c[11] - c[9]) * t + (c[10] - (c[9] + c[11]) / 2) * k
+			local d, mid = p - last, (p + last) / 2
+			frame(parent, {
+				AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(mid.X, mid.Y),
+				Size = UDim2.fromOffset(d.Magnitude + 2 + width * 0.12, math.max(1.5, width)), Rotation = math.deg(math.atan2(d.Y, d.X)),
+				BackgroundColor3 = color:Lerp(Color3.new(0, 0, 0), rand(0, 0.07)), -- a little grain
+			})
+			last = p
+		end
+	end
+
+	local VINE, PETAL = Color3.fromRGB(150, 167, 138), Color3.fromRGB(172, 188, 158)
+	local WHITE, PALE = Color3.fromRGB(250, 255, 240), Color3.fromRGB(226, 240, 204)
+	local LILY = 13 -- strokes of VINES_LEFT after this one are the flower
+	local VINES_LEFT = {
+		-- the big arc down the side, with its curled tip
+		{ 302, 106, 312, 84, 268, 80, 222, 94, 2, 6, 7 }, { 222, 94, 64, 136, -44, 372, 62, 596, 7, 17, 12 }, { 62, 596, 136, 744, 306, 786, 474, 908, 12, 15, 9 },
+		-- branches off it
+		{ 24, 322, 52, 244, 136, 180, 186, 264, 3, 11, 2 }, { 118, 660, 48, 474, 122, 326, 214, 325, 8, 13, 9 }, { 214, 325, 278, 330, 264, 388, 220, 376, 9, 8, 2 },
+		{ 90, 524, 92, 478, 122, 450, 160, 459, 2, 7, 1 },
+		-- leaves along the bottom
+		{ -4, 804, 58, 722, 142, 738, 218, 780, 2, 19, 9 }, { 218, 780, 326, 842, 432, 772, 514, 838, 9, 23, 2 }, { 98, 796, 120, 852, 224, 842, 334, 814, 1, 10, 7 },
+		-- lily: stem, two leaves, petals
+		{ 300, 802, 290, 742, 298, 694, 326, 650, 7, 7, 8 }, { 300, 798, 332, 736, 384, 722, 440, 744, 3, 20, 1 }, { 298, 796, 226, 744, 198, 702, 182, 648, 3, 24, 1 },
+		{ 328, 662, 318, 612, 344, 580, 372, 574, 18, 46, 4, Back = true }, { 326, 664, 326, 604, 288, 566, 228, 604, 16, 34, 1 },
+		{ 332, 660, 356, 604, 408, 594, 454, 648, 16, 34, 1, Back = true }, { 332, 672, 392, 640, 450, 668, 456, 740, 14, 32, 1 }, { 328, 660, 316, 690, 300, 684, 278, 668, 12, 14, 1 },
+		-- petal centers
+		{ 324, 640, 316, 598, 286, 580, 244, 598, 2, 3, 1, Back = true }, { 346, 660, 396, 648, 436, 668, 450, 716, 2, 3, 1, Back = true },
+	}
+	local VINES_RIGHT = {
+		{ 1426, 259, 1544, 300, 1594, 440, 1546, 552, 2, 17, 11 }, { 1546, 552, 1482, 700, 1384, 758, 1286, 814, 11, 14, 8 }, { 1286, 814, 1222, 852, 1184, 880, 1148, 908, 8, 9, 7 },
+		{ 1430, 430, 1502, 458, 1512, 562, 1494, 622, 2, 10, 7 }, { 1494, 622, 1470, 722, 1402, 782, 1338, 816, 7, 11, 9 }, { 1544, 554, 1562, 534, 1586, 530, 1612, 546, 7, 12, 7 },
+		{ 1080, 848, 1162, 788, 1282, 832, 1362, 815, 1, 21, 11 }, { 1362, 815, 1444, 758, 1544, 768, 1588, 882, 11, 22, 1 }, { 1292, 818, 1352, 852, 1442, 842, 1464, 806, 7, 10, 1 },
+		{ 1344, 768, 1352, 722, 1364, 694, 1371, 668, 8, 22, 1 }, { 1508, 778, 1528, 722, 1516, 692, 1507, 662, 9, 18, 1 }, { 1398, 894, 1484, 872, 1552, 802, 1588, 744, 2, 15, 1 },
+		{ 1508, 776, 1500, 822, 1472, 850, 1430, 880, 6, 8, 1 },
+	}
+	local POST, CLOTH, SHADOW = Color3.fromRGB(19, 27, 48), Color3.fromRGB(82, 106, 112), Color3.fromRGB(41, 57, 74)
+	local SHELTER = {
+		-- hanging side cloth, posts and beams, then the torn roof
+		{ { 384, 300, 336, 392, 268, 446, 206, 520, 8, 46, 60 }, SHADOW }, { { 372, 330, 360, 400, 350, 450, 340, 520, 20, 70, 80 }, SHADOW },
+		{ { 242, 128, 214, 210, 190, 290, 166, 362, 8, 9, 9 }, POST }, { { 150, 290, 230, 298, 310, 304, 392, 312, 7, 7, 7 }, POST }, { { 160, 352, 240, 350, 320, 346, 396, 340, 6, 6, 6 }, POST },
+		{ { 394, 188, 396, 290, 398, 400, 402, 520, 17, 18, 20 }, POST }, { { 762, 294, 772, 326, 784, 366, 792, 410, 7, 7, 7 }, POST }, { { 545, 176, 546, 230, 547, 290, 548, 340, 4, 4, 4 }, POST },
+		{ { 400, 300, 500, 336, 600, 330, 700, 372, 4, 24, 2 }, SHADOW },
+		{ { 262, 124, 372, 184, 474, 198, 586, 228, 3, 24, 1 }, CLOTH }, { { 288, 164, 404, 226, 516, 236, 634, 254, 4, 30, 1 }, SHADOW }, { { 300, 176, 416, 236, 530, 242, 650, 280, 3, 22, 1 }, CLOTH },
+		{ { 316, 200, 440, 276, 586, 288, 744, 314, 4, 30, 1 }, CLOTH },
+	}
+
+	local function buildField(root, light, connections)
 		local field = frame(root, { Name = "Field", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), ClipsDescendants = true, ZIndex = 1 })
 		create("UIGradient", {
 			Rotation = 90, Parent = field,
 			Color = ColorSequence.new({
-				ColorSequenceKeypoint.new(0, Color3.fromRGB(17, 20, 46)), ColorSequenceKeypoint.new(0.42, Color3.fromRGB(29, 38, 72)),
-				ColorSequenceKeypoint.new(0.6, Color3.fromRGB(62, 80, 92)), ColorSequenceKeypoint.new(1, Color3.fromRGB(30, 36, 64)),
+				ColorSequenceKeypoint.new(0, Color3.fromRGB(20, 26, 62)), ColorSequenceKeypoint.new(0.26, Color3.fromRGB(27, 35, 68)),
+				ColorSequenceKeypoint.new(0.46, Color3.fromRGB(45, 61, 80)), ColorSequenceKeypoint.new(0.57, Color3.fromRGB(78, 98, 96)),
+				ColorSequenceKeypoint.new(0.7, Color3.fromRGB(72, 89, 94)), ColorSequenceKeypoint.new(0.86, Color3.fromRGB(58, 73, 92)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(38, 48, 74)),
 			}),
 		})
-		-- light lying on the horizon
+
+		-- a 1600 x 900 space pinned to one side of the screen
+		local scales = {}
+		local function side(name, anchor, zindex)
+			local f = frame(field, {
+				Name = name, AnchorPoint = Vector2.new(anchor, 1), Position = UDim2.fromScale(anchor, 1),
+				Size = UDim2.fromOffset(800, 900), BackgroundTransparency = 1, ZIndex = zindex,
+			})
+			table.insert(scales, create("UIScale", { Parent = f }))
+			return f
+		end
+		local shelter = side("Shelter", 0, 1)
+		for _, part in ipairs(SHELTER) do stroke(shelter, part[1], part[2], 0) end
+
+		-- light lying on the far edge of the flower bed
 		for i = 1, 3 do
 			local glow = frame(field, {
-				AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.58), BackgroundColor3 = GOLD,
-				Size = UDim2.fromScale(1, 0.07 * i),
+				AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.58), BackgroundColor3 = GOLD, Size = UDim2.fromScale(1, 0.07 * i),
 			})
 			create("UIGradient", { Rotation = 90, Parent = glow, Transparency = NumberSequence.new({
 				NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0.86), NumberSequenceKeypoint.new(1, 1),
 			}) })
 		end
+		for i = 1, 4 do
+			local glow = frame(field, {
+				AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.57, 0.581), BackgroundColor3 = GOLD, Size = UDim2.fromScale(0.62 - i * 0.07, 0.085 - i * 0.015),
+			})
+			create("UIGradient", { Parent = glow, Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0.8), NumberSequenceKeypoint.new(1, 1),
+			}) })
+			create("UICorner", { CornerRadius = UDim.new(0.5, 0), Parent = glow })
+		end
 
 		local twinkle, drift = {}, {}
-		-- small and packed at the horizon, bigger and softer toward you
-		for i = 1, light and 150 or 360 do
-			local depth = math.random() ^ 2.6
-			local x = 0.5 + (math.random() - 0.5) * (0.9 + depth * 0.3)
-			local d = dot(field, x, 0.575 + depth * 0.45, math.floor(2 + depth * 9), i % 5 == 0 and GOLD or IVORY, 0.1 + depth * 0.55 + rand(0, 0.2))
-			if i % 4 == 0 then table.insert(twinkle, { d, d.BackgroundTransparency, rand(0, 6), rand(0.6, 1.8) }) end
+		-- a flower: two crossed petals
+		local function flower(x, y, size, transparency)
+			local turn, color = rand(0, 180), math.random() < 0.3 and PALE or WHITE
+			for i = 1, size > 4 and 2 or 1 do
+				local f = frame(field, {
+					AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(x, y), Size = UDim2.fromOffset(size, math.max(2, size * 0.42)),
+					Rotation = turn + i * rand(60, 100), BackgroundColor3 = color, BackgroundTransparency = transparency,
+				})
+				if math.random() < 0.2 then table.insert(twinkle, { f, transparency, rand(0, 6), rand(0.6, 1.8) }) end
+			end
 		end
-		-- out-of-focus lights close to the camera
-		for _ = 1, light and 8 or 18 do
-			local x, y, size = rand(0, 1), rand(0.78, 1.02), rand(24, 60)
-			for ring = 0, 3 do dot(field, x, y, size * (1 - ring * 0.17), IVORY, 0.955) end
+		local unit = math.max(0.6, root.AbsoluteSize.Y / 900)
+		-- packed at the far edge, then loose drifts coming toward you with dark ground between
+		for _ = 1, light and 150 or 380 do
+			local x = math.random() < 0.72 and 0.6 + (math.random() + math.random() - 1) * 0.27 or rand(0, 0.24)
+			flower(x, 0.563 + math.random() ^ 1.6 * 0.034, rand(5, 10) * unit, rand(0, 0.25))
 		end
-		-- fireflies and dust that float up
-		for i = 1, light and 10 or 24 do
-			local size = i % 6 == 0 and 14 or math.random(2, 4)
+		local placed = 0
+		for _ = 1, 1200 do
+			if placed >= (light and 100 or 260) then break end
+			local depth = math.random() ^ 1.3
+			local x, y = rand(0, 1), 0.592 + depth * 0.15
+			local path = x > 0.23 and x < 0.32 - depth * 0.05
+			local hollow = ((x - 0.67) / 0.21) ^ 2 + ((y - 0.71) / 0.045) ^ 2 < 1
+			if not path and not hollow then
+				placed += 1
+				flower(x, y, (9 + depth * 11) * unit * rand(0.8, 1.2), 0.05 + depth * 0.4)
+			end
+		end
+		-- out-of-focus flowers close to the camera
+		for _ = 1, light and 18 or 50 do
+			local x, y = rand(0, 1), 0.75 + math.random() * 0.26
+			if x > 0.4 and x < 0.62 and y < 0.84 then y += 0.1 end
+			local size = (22 + (y - 0.75) * 110) * unit
+			for _ = 1, 2 do
+				local px, py = x + rand(-0.012, 0.012), y + rand(-0.016, 0.016)
+				for ring = 0, 2 do dot(field, px, py, size * (1 - ring * 0.25), WHITE, 0.87) end
+			end
+		end
+
+		-- stars, and fireflies with a soft halo that float up
+		for _ = 1, light and 12 or 26 do dot(field, rand(0, 1), rand(0, 0.5), 2, IVORY, rand(0.35, 0.75)) end
+		for i = 1, light and 10 or 22 do
+			local glows = i % 2 == 0
+			local f = dot(field, 0, 0, (glows and 18 or math.random(2, 3)) * unit, GOLD, 0.5)
+			if glows then
+				dot(f, 0.5, 0.5, 9 * unit, GOLD, 0.7)
+				dot(f, 0.5, 0.5, 3 * unit, IVORY, 0.1)
+			end
 			table.insert(drift, {
-				F = dot(field, 0, 0, size, GOLD, 0.5), X = rand(0, 1), Y = rand(0, 1), Speed = rand(0.012, 0.035),
-				Phase = rand(0, 6), Base = size > 10 and 0.78 or 0.25,
+				F = f, X = rand(0, 1), Y = rand(0, 1), Speed = rand(0.012, 0.035), Phase = rand(0, 6), Base = glows and 0.88 or 0.3, Swing = glows and 0.06 or 0.2,
 			})
 		end
-		-- thin rings reaching in from both sides (the window's own background motif)
-		local rings = {}
-		for i, r in ipairs({ { 0.02, 0.62, 0.95 }, { 0.0, 0.7, 0.72 }, { 0.98, 0.6, 1.0 }, { 1.02, 0.72, 0.78 } }) do
-			local ring = frame(field, {
-				AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(r[1], r[2]), Size = UDim2.fromScale(r[3], r[3]),
-				SizeConstraint = Enum.SizeConstraint.RelativeYY, BackgroundTransparency = 1,
-			})
-			create("UICorner", { CornerRadius = UDim.new(0.5, 0), Parent = ring })
-			local stroke = create("UIStroke", { Color = TAN, Thickness = i % 2 == 0 and 1 or 2, Parent = ring })
-			-- only part of each ring shows, and the visible part turns slowly
-			rings[i] = { create("UIGradient", { Parent = stroke, Transparency = NumberSequence.new({
-				NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.35, 0.35), NumberSequenceKeypoint.new(0.6, 0.6), NumberSequenceKeypoint.new(1, 1),
-			}) }), i % 2 == 0 and -6 or 4, i * 70 }
+
+		local left, right = side("VinesLeft", 0, 3), side("VinesRight", 1, 3)
+		for i, c in ipairs(VINES_LEFT) do
+			stroke(left, c, c.Back and VINE:Lerp(Color3.new(0, 0, 0), 0.22) or i > LILY and PETAL or VINE, 0)
 		end
-		-- darker screen edges
-		for _, e in ipairs({ { 0, 0, 0.22, 1, 0 }, { 0.78, 0, 0.22, 1, 180 }, { 0, 0, 1, 0.25, 90 }, { 0, 0.75, 1, 0.25, 270 } }) do
-			local edge = frame(field, { Position = UDim2.fromScale(e[1], e[2]), Size = UDim2.fromScale(e[3], e[4]), BackgroundColor3 = Color3.new(0, 0, 0) })
-			create("UIGradient", { Rotation = e[5], Transparency = NumberSequence.new(0.35, 1), Parent = edge })
+		for _, c in ipairs(VINES_RIGHT) do stroke(right, c, VINE, 800) end
+		local function fit()
+			local size = root.AbsoluteSize
+			for _, sc in ipairs(scales) do sc.Scale = math.max(0.2, math.min(size.Y / 900, size.X / 1300)) end
 		end
+		fit()
+		table.insert(connections, root:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit))
 
 		return field, function(t, dt)
 			for _, w in ipairs(twinkle) do w[1].BackgroundTransparency = math.clamp(w[2] + math.sin(t * w[4] + w[3]) * 0.25, 0, 1) end
@@ -3446,30 +3656,178 @@ do
 				p.Y -= p.Speed * dt
 				if p.Y < -0.03 then p.X, p.Y = rand(0, 1), 1.03 end
 				p.F.Position = UDim2.fromScale(p.X + math.sin(t * 0.5 + p.Phase) * 0.012, p.Y)
-				p.F.BackgroundTransparency = math.clamp(p.Base + math.sin(t * 1.3 + p.Phase) * 0.2, 0, 1)
+				p.F.BackgroundTransparency = math.clamp(p.Base + math.sin(t * 1.3 + p.Phase) * p.Swing, 0, 1)
 			end
-			for _, r in ipairs(rings) do r[1].Rotation = r[3] + t * r[2] end
 		end
 	end
+
+	-- darker screen edges and a fine scan grid, over the intro and the field
+	local function buildVignette(root)
+		local v = frame(root, { Name = "Vignette", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 2 })
+		for _, e in ipairs({ { 0, 0, 0.24, 1, 0 }, { 0.76, 0, 0.24, 1, 180 }, { 0, 0, 1, 0.26, 90 }, { 0, 0.78, 1, 0.22, 270 } }) do
+			local edge = frame(v, { Position = UDim2.fromScale(e[1], e[2]), Size = UDim2.fromScale(e[3], e[4]), BackgroundColor3 = Color3.fromRGB(3, 4, 12) })
+			create("UIGradient", { Rotation = e[5], Transparency = NumberSequence.new(0.5, 1), Parent = edge })
+		end
+		if IS_TOUCH then return end
+		local gap = math.max(4, math.ceil(root.AbsoluteSize.Y / 220))
+		for y = 0, 219 do
+			frame(v, { Position = UDim2.fromOffset(0, y * gap), Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.94 })
+		end
+	end
+
+	-- boot screen: "LOADING - BOOTING SYSTEM.." with check lines typed out on a dark mesh,
+	-- your title as a faint watermark behind them and a turning ring in the corner.
+	local CYAN, RED = Color3.fromRGB(70, 215, 205), Color3.fromRGB(255, 92, 80)
+	local BOOT_START = { "Starting System Check", "Memory: Normal", "Display Calibration: Complete", "Input Devices: Ready", "Interface Modules: Loaded" }
+	local BOOT_END = { "Sound Output: Normal", "Connection: Stable", "All Checks Passed", "Startup Complete" }
+
+	local function bootScreen(root, stage, o)
+		local back = frame(root, { Name = "BootBack", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(27, 24, 20), ZIndex = 2, ClipsDescendants = true })
+		local view = frame(stage, { Name = "Boot", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 })
+		-- fine mesh, then darker left and right sides
+		local screen = root.AbsoluteSize
+		local gap = math.max(IS_TOUCH and 6 or 4, math.ceil(screen.Y / 270))
+		for y = 0, math.ceil(screen.Y / gap) do
+			frame(back, { Position = UDim2.fromOffset(0, y * gap), Size = UDim2.new(1, 0, 0, math.ceil(gap / 4)), BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.5 })
+		end
+		for x = 0, math.ceil(screen.X / (gap * 2)) do
+			frame(back, { Position = UDim2.fromOffset(x * gap * 2, 0), Size = UDim2.new(0, math.ceil(gap / 4), 1, 0), BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.65 })
+		end
+		for i = 0, 1 do
+			local edge = frame(back, { Position = UDim2.fromScale(i * 0.75, 0), Size = UDim2.fromScale(0.25, 1), BackgroundColor3 = Color3.new(0, 0, 0) })
+			create("UIGradient", { Rotation = i * 180, Transparency = NumberSequence.new(0.35, 1), Parent = edge })
+		end
+
+		-- watermark: a plain diamond emblem, the title and the subtitle
+		local size = 84
+		local width = measureText(o.Title, size, Theme.Font).X
+		if width > 480 then
+			size = math.max(20, math.floor(size * 480 / width))
+			width = measureText(o.Title, size, Theme.Font).X
+		end
+		local left = 520 - width / 2
+		for i, d in ipairs({ 74, 48, 18 }) do
+			local mark = frame(view, {
+				AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(left - 28, 300), Size = UDim2.fromOffset(d, d),
+				Rotation = 45, BackgroundTransparency = i == 3 and 0.86 or 1,
+			})
+			if i < 3 then create("UIStroke", { Color = IVORY, Thickness = 3, Transparency = 0.88, Parent = mark }) end
+		end
+		local faint = { TextTransparency = 0.86, TextXAlignment = Enum.TextXAlignment.Left, Position = UDim2.fromOffset(left + 50, 300 - size / 2), Size = UDim2.fromOffset(width + 40, size) }
+		text(view, o.Title, size, Theme.Font, faint)
+		if o.Subtitle then
+			faint.Position, faint.Size = UDim2.fromOffset(left + 54, 306 + size / 2), UDim2.fromOffset(480, 26)
+			text(view, o.Subtitle, 22, Theme.Font, faint)
+		end
+
+		-- light text over cyan and red copies that fade out to the right
+		local function splitText(str, textSize, x, y, shift)
+			local labels = {}
+			for i = 1, 3 do
+				labels[i] = text(view, str, textSize, Theme.Font, {
+					TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.fromOffset(560, textSize + 8),
+					Position = UDim2.fromOffset(x + (i == 1 and -shift or i == 2 and shift or 0), y), TextColor3 = ({ CYAN, RED, IVORY })[i],
+				})
+				if i < 3 then
+					create("UIGradient", { Parent = labels[i], Transparency = NumberSequence.new({
+						NumberSequenceKeypoint.new(0, 0.15), NumberSequenceKeypoint.new(0.45, 1), NumberSequenceKeypoint.new(1, 1),
+					}) })
+				end
+			end
+			return labels
+		end
+		local head = splitText("LOADING", 44, 12, 20, 2)
+		local sub = text(view, "", 24, Theme.Font, {
+			TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.fromOffset(400, 32),
+			Position = UDim2.fromOffset(12 + measureText("LOADING", 44, Theme.Font).X + 10, 37),
+		})
+
+		-- turning ring, top right
+		local arcs = {}
+		for i, d in ipairs({ 34, 24, 14 }) do
+			for k = 1, 3 do
+				local ring = frame(view, {
+					AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(960 + (k == 1 and -1.5 or k == 2 and 1.5 or 0), 46),
+					Size = UDim2.fromOffset(d, d), BackgroundTransparency = 1,
+				})
+				create("UICorner", { CornerRadius = UDim.new(0.5, 0), Parent = ring })
+				local stroke = create("UIStroke", { Color = ({ CYAN, RED, TAN })[k], Thickness = 3, Parent = ring })
+				table.insert(arcs, { create("UIGradient", { Parent = stroke, Transparency = NumberSequence.new({
+					NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(0.6, 0.35), NumberSequenceKeypoint.new(1, 0.9),
+				}) }), i % 2 == 0 and -260 or 200 })
+			end
+		end
+		local core = dot(view, 0, 0, 8, TAN, 0)
+		core.Position = UDim2.fromOffset(960, 46)
+
+		local t0 = os.clock()
+		local function step() -- one frame
+			RunService.RenderStepped:Wait()
+			local t = os.clock() - t0
+			sub.Text = "- BOOTING SYSTEM" .. ("."):rep(math.floor(t * 4) % 4)
+			for _, a in ipairs(arcs) do a[1].Rotation = t * a[2] end
+			core.BackgroundTransparency = 0.35 + math.sin(t * 8) * 0.35
+			local jump = math.random() < 0.04 and 5 or 2 -- the color split jumps now and then
+			head[1].Position, head[2].Position = UDim2.fromOffset(12 - jump, 20), UDim2.fromOffset(12 + jump, 20)
+			return o.Alive() and not o.Skipped()
+		end
+
+		local rowH = math.min(26, 480 / #o.Lines)
+		local textSize = math.clamp(math.floor(rowH * 0.7), 8, 18)
+		local running = step()
+		for i, line in ipairs(o.Lines) do
+			if not running then break end
+			local labels = splitText("", textSize, 24, 88 + (i - 1) * rowH, 1.5)
+			local n, shown, began = utf8.len(line), 0, os.clock()
+			local time = math.random() < 0.2 and 0.3 or 0.13 -- some checks take a little longer
+			while running and shown < 1 do
+				running = step()
+				shown = math.min(1, (os.clock() - began) / time)
+				local part = n and line:sub(1, utf8.offset(line, math.floor(n * shown) + 1) - 1) or line
+				for k, l in ipairs(labels) do l.Text = part .. (k == 3 and " _" or "") end
+				o.Tick()
+			end
+			local hold = os.clock()
+			local last = i == #o.Lines
+			while running and os.clock() - hold < (last and 0.7 or 0.03) do
+				running = step()
+				if last then labels[3].Text = line .. ((os.clock() - hold) % 0.4 < 0.2 and " _" or "") end
+			end
+			if not last then labels[3].Text = line end
+		end
+		-- blinks out
+		for i = 1, 3 do
+			if not running then break end
+			view.Visible = i % 2 == 0
+			task.wait(0.05)
+		end
+	end -- (ShowLoading removes BootBack and Boot, also after an error)
 
 	-- title: light letters on the left; to the right white pixels take over and the
 	-- letters on them turn dark. Each white cell holds its own clipped copy of the title.
 	local function buildTitle(stage, title, font)
-		local size = 92
+		local size = 124
 		local bounds = measureText(title, size, font)
-		if bounds.X > STAGE_W - 120 then
-			size = math.max(24, math.floor(size * (STAGE_W - 120) / bounds.X))
+		if bounds.X > 660 then
+			size = math.max(24, math.floor(size * 660 / bounds.X))
 			bounds = measureText(title, size, font)
 		end
 		local ROWS = 8
-		local cell = math.ceil(size * 0.96 / ROWS)
+		local cell = math.max(3, math.ceil(size * 0.84 / ROWS))
 		local H = cell * ROWS
 		local cols = math.ceil((bounds.X + cell * 2) / cell)
 		local W = cols * cell
 		local holder = frame(stage, {
-			Name = "Title", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(STAGE_W / 2, 225),
+			Name = "Title", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(STAGE_W / 2, TITLE_Y),
 			Size = UDim2.fromOffset(W, H), BackgroundTransparency = 1, Visible = false,
 		})
+		-- red and cyan copies that fade once the title has settled
+		local split = {}
+		for i = 1, 2 do
+			split[i] = text(holder, title, size, font, {
+				TextColor3 = i == 1 and Color3.fromRGB(255, 92, 80) or Color3.fromRGB(90, 220, 235), TextTransparency = 0.25, Position = UDim2.fromOffset(i == 1 and -4 or 4, 0),
+			})
+		end
 		text(holder, title, size, font, { Name = "Light" })
 
 		local function addCell(parent, col, row, span, color)
@@ -3495,7 +3853,7 @@ do
 			end
 		end
 		return {
-			Holder = holder, W = W, H = H, Size = size,
+			Holder = holder, W = W, H = H, Size = size, Split = split,
 			-- a short burst of extra pixels
 			Glitch = function(count)
 				local burst = frame(holder, { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 5 })
@@ -3582,7 +3940,7 @@ do
 				Name = "Root", Text = "", AutoButtonColor = false, Modal = true, BorderSizePixel = 0,
 				BackgroundColor3 = Color3.fromRGB(13, 13, 18), Size = UDim2.fromScale(1, 1), Parent = gui,
 			})
-			local field, animate = buildField(root, IS_TOUCH)
+			local field, animate = buildField(root, IS_TOUCH, connections)
 			if opts.Background then
 				create("ImageLabel", {
 					BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Crop,
@@ -3590,6 +3948,7 @@ do
 				})
 			end
 			local shade = frame(root, { Name = "Shade", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(13, 13, 18), ZIndex = 2 })
+			buildVignette(root)
 			local stage = frame(root, {
 				Name = "Stage", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
 				Size = UDim2.fromOffset(STAGE_W, STAGE_H), BackgroundTransparency = 1, ZIndex = 3,
@@ -3614,8 +3973,9 @@ do
 				return alive()
 			end
 
-			-- load the sounds first so they start in time with the picture
-			if audio then
+			-- load the sounds behind the boot screen, so they start in time with the title
+			local soundsReady = not audio
+			if audio then task.spawn(function()
 				local waiting = {}
 				for _, name in ipairs(FILES) do
 					local e = Sounds.Registry[name]
@@ -3643,19 +4003,49 @@ do
 					if file then s.SoundId, swapped = file, true end
 				end
 				if swapped then waitLoaded(0.5) end
+				soundsReady = true
+			end) end
+
+			-- 0. boot screen -----------------------------------------------------------
+			if opts.Boot ~= false then
+				local lines = {}
+				if type(opts.BootLines) == "table" and #opts.BootLines > 0 then
+					for _, l in ipairs(opts.BootLines) do table.insert(lines, tostring(l)) end
+				else
+					for _, l in ipairs(BOOT_START) do table.insert(lines, l) end
+					for _, st in ipairs(steps) do table.insert(lines, st[1]) end
+					for _, l in ipairs(BOOT_END) do table.insert(lines, l) end
+				end
+				local booted, bootErr = pcall(bootScreen, root, stage, {
+					Title = title, Subtitle = opts.Subtitle and tostring(opts.Subtitle), Lines = lines,
+					Alive = alive, Skipped = function() return skip end,
+					Tick = function() if audio then Sounds:Play("Type", { Volume = 0.15 }) end end,
+				})
+				if not alive() then return end
+				if not booted then warn("[IvoryUI] boot screen error: " .. tostring(bootErr)) end
+				local bootBack, bootView = root:FindFirstChild("BootBack"), stage:FindFirstChild("Boot")
+				if bootBack then bootBack:Destroy() end
+				if bootView then bootView:Destroy() end
 			end
+			local waited = os.clock()
+			while alive() and not soundsReady and os.clock() - waited < 2.5 do task.wait() end
+			if not alive() then return end
 
 			local logo = buildTitle(stage, title, titleFont)
-			local clock = 0
+			local clock, waiting = 0, 0
 			table.insert(connections, RunService.RenderStepped:Connect(function(dt)
 				clock += dt
-				animate(clock, dt)
+				waiting += dt
+				if waiting >= 1 / 32 then -- about 30 times a second is enough for the background
+					animate(clock, waiting)
+					waiting = 0
+				end
 			end))
 
-			-- 1. glitching letters ---------------------------------------------------
+			-- 1. the title in small spaced letters; it doubles and flips, flashes up big in
+			-- its own font, scatters, and goes dark ---------------------------------------
 			play("LoadBoot")
-			tween(shade, 0.35, { BackgroundColor3 = Color3.fromRGB(34, 32, 33) })
-			if not pause(0.35) then return end
+			tween(shade, 0.3, { BackgroundColor3 = Color3.fromRGB(28, 27, 32) })
 			local glitch = frame(stage, { Name = "Glitch", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 })
 			local letters, count = {}, utf8.len(title) or #title
 			local shown = math.min(count, 28)
@@ -3665,32 +4055,38 @@ do
 					i += 1
 					if i > shown then break end
 					local char = utf8.char(code)
-					local holder = frame(glitch, { Size = UDim2.fromOffset(40, 40), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1 })
+					local holder = frame(glitch, { Size = UDim2.fromOffset(40, 40), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1, Visible = false })
 					-- red and cyan copies a few pixels apart: a cheap color split
-					text(holder, char, 34, Theme.Font, { TextColor3 = Color3.fromRGB(255, 92, 80), TextTransparency = 0.35, Position = UDim2.fromOffset(-3, 0) })
-					text(holder, char, 34, Theme.Font, { TextColor3 = Color3.fromRGB(90, 220, 235), TextTransparency = 0.35, Position = UDim2.fromOffset(3, 0) })
-					text(holder, char, 34, Theme.Font)
+					text(holder, char, 32, Theme.Font, { TextColor3 = Color3.fromRGB(255, 92, 80), TextTransparency = 0.35, Position = UDim2.fromOffset(-2, 0) })
+					text(holder, char, 32, Theme.Font, { TextColor3 = Color3.fromRGB(90, 220, 235), TextTransparency = 0.35, Position = UDim2.fromOffset(2, 0) })
+					text(holder, char, 32, Theme.Font)
 					table.insert(letters, { holder, i - (shown + 1) / 2, layer })
 				end
 			end
 			local ghosts = {}
 			for i = 1, 3 do
-				ghosts[i] = text(glitch, title, logo.Size, titleFont, { Visible = false, TextColor3 = ({ Color3.fromRGB(255, 120, 100), Color3.fromRGB(120, 220, 230), IVORY })[i] })
+				ghosts[i] = text(glitch, title, logo.Size, titleFont, {
+					Visible = false, Position = UDim2.fromOffset(({ -4, 4, 0 })[i], TITLE_Y - STAGE_H / 2), TextColor3 = ({ Color3.fromRGB(255, 120, 100), Color3.fromRGB(120, 220, 230), IVORY })[i],
+				})
 			end
+			local spacing = math.min(58, 640 / shown)
 			local t0 = os.clock()
-			while alive() and not skip and os.clock() - t0 < 1.1 do
+			while alive() and not skip and os.clock() - t0 < 1.4 do
 				local t = os.clock() - t0
-				local flash = t > 0.6 and t < 0.8 -- the whole title jumps in for a moment
-				local spread = (t < 0.35 and 340 or 620) / shown
+				local calm, big, wide, dark = t < 0.4, t > 0.85 and t < 1.1, t >= 1 and t < 1.22, t >= 1.22
+				local dim = t > 0.68 and t <= 0.85
+				if t > 0.68 then shade.BackgroundColor3 = Color3.fromRGB(37, 33, 34) end
 				for _, l in ipairs(letters) do
-					l[1].Visible = math.random() > (l[3] == 2 and 0.55 or 0.15)
-					l[1].Position = UDim2.fromOffset(STAGE_W / 2 + l[2] * spread * (l[3] == 2 and 0.7 or 1) + rand(-9, 9), 225 + rand(-6, 6) * l[3])
-					l[1].Rotation = math.random() < 0.35 and 180 or 0
+					local second = l[3] == 2
+					l[1].Visible = not dark and (calm and not second or dim and not second and math.random() < 0.4 or not calm and not dim and math.random() > (second and 0.35 or 0.1))
+					local jitter = (calm or dim) and 0 or 1
+					l[1].Position = UDim2.fromOffset(
+						STAGE_W / 2 + l[2] * spacing * (wide and (second and 1 or 1.5) or 1) + (second and rand(8, 24) or rand(-7, 7)) * jitter,
+						TITLE_Y + rand(-3, 3) * l[3] * jitter
+					)
+					l[1].Rotation = jitter == 1 and math.random() < 0.3 and 180 or 0
 				end
-				for i, g in ipairs(ghosts) do
-					g.Visible = flash
-					g.Position = UDim2.fromOffset(rand(-70, 70), 225 - STAGE_H / 2 + i * 3)
-				end
+				for _, g in ipairs(ghosts) do g.Visible = big end
 				task.wait(0.055)
 			end
 			glitch:Destroy()
@@ -3699,14 +4095,14 @@ do
 			-- 2. white blocks, then the title --------------------------------------------
 			play("LoadReveal")
 			tween(shade, 1.6, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine)
-			local block = logo.H * 0.85
+			local block = logo.H * 0.5
 			for _ = 1, 3 do
 				local blocks = frame(stage, { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 })
 				for col = 0, math.ceil(logo.W / block) - 1 do
 					for row = 0, 1 do
 						if math.random() < 0.45 then
 							frame(blocks, {
-								Position = UDim2.fromOffset(STAGE_W / 2 - logo.W / 2 + col * block, 225 - block + row * block),
+								Position = UDim2.fromOffset(STAGE_W / 2 - logo.W / 2 + col * block, TITLE_Y - block + row * block),
 								Size = UDim2.fromOffset(block + 1, block + 1),
 							})
 						end
@@ -3717,22 +4113,24 @@ do
 				if not alive() then return end
 			end
 			logo.Holder.Visible = true
+			for _, l in ipairs(logo.Split) do tween(l, 1, { TextTransparency = 1, Position = UDim2.fromOffset(0, 0) }, Enum.EasingStyle.Sine) end
 			local line = frame(stage, {
-				AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromOffset(STAGE_W / 2, 225 + logo.H / 2 + 6), Size = UDim2.fromOffset(0, 1), BackgroundTransparency = 0.2,
+				AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromOffset(STAGE_W / 2, TITLE_Y + logo.H / 2), Size = UDim2.fromOffset(0, 2), BackgroundColor3 = GOLD, BackgroundTransparency = 0.15,
 			})
 			create("UIGradient", { Parent = line, Transparency = NumberSequence.new({
 				NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.2, 0), NumberSequenceKeypoint.new(0.8, 0), NumberSequenceKeypoint.new(1, 1),
 			}) })
-			tween(line, 0.9, { Size = UDim2.fromOffset(math.min(STAGE_W, logo.W + 240), 1) })
+			tween(line, 0.9, { Size = UDim2.fromOffset(STAGE_W + 120, 2) })
 			if opts.Subtitle then
 				local sub = text(stage, tostring(opts.Subtitle), 18, Theme.Font, {
-					Position = UDim2.fromOffset(0, 225 + logo.H / 2 + 18), Size = UDim2.fromOffset(STAGE_W, 24), TextTransparency = 0.15,
+					Position = UDim2.fromOffset(0, TITLE_Y - logo.H / 2 - 34), Size = UDim2.fromOffset(STAGE_W, 24),
 				})
+				create("UIStroke", { Color = INK, Transparency = 0.5, Parent = sub })
 				typewrite(sub, 0.03)
 			end
 			if opts.Footer then
 				text(stage, tostring(opts.Footer), 14, Theme.Font, {
-					Position = UDim2.fromOffset(0, STAGE_H - 34), Size = UDim2.fromOffset(STAGE_W, 20), TextTransparency = 0.35,
+					Position = UDim2.fromOffset(0, 538), Size = UDim2.fromOffset(STAGE_W, 20), TextTransparency = 0.1,
 				})
 			end
 			-- settle: bursts of pixels right after it lands, then one now and then
@@ -3760,18 +4158,37 @@ do
 			if not pause(0.45) then return end
 
 			-- 3. loading bar ---------------------------------------------------------
-			local BAR = 300
+			local BAR = 264
 			local bar = frame(stage, {
-				Name = "Bar", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(STAGE_W / 2, 430), Size = UDim2.fromOffset(0, 1), BackgroundTransparency = 0.55,
+				Name = "Bar", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(STAGE_W / 2, PROMPT_Y), Size = UDim2.fromOffset(0, 1), BackgroundTransparency = 0.45,
 			})
+			for i = 0, 1 do -- a dot at each end
+				local e = dot(bar, i, 0.5, 6, IVORY, 0)
+				create("UICorner", { CornerRadius = UDim.new(0.5, 0), Parent = e })
+			end
+			-- torn scan lines around the text
+			local noise = {}
+			for i = 1, IS_TOUCH and 8 or 18 do noise[i] = frame(stage, { Size = UDim2.fromOffset(0, 1), BackgroundTransparency = 1 }) end
+			task.spawn(function()
+				while alive() do
+					for _, n in ipairs(noise) do
+						local dir = math.random() < 0.5 and -1 or 1
+						n.AnchorPoint = Vector2.new(0.5, 0)
+						n.Position = UDim2.fromOffset(STAGE_W / 2 + dir * rand(40, 118), PROMPT_Y - 18 + math.random(0, 6) * 2)
+						n.Size = UDim2.fromOffset(rand(8, 46), 1)
+						n.BackgroundTransparency = rand(0.45, 0.95)
+					end
+					task.wait(0.07)
+				end
+			end)
 			tween(bar, 0.35, { Size = UDim2.fromOffset(BAR, 1) })
 			local fill = frame(bar, { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.new(0, 0, 0, 3) })
 			local head = frame(bar, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(6, 6), Rotation = 45 })
 			local status = text(stage, "", 18, Theme.Font, {
-				Position = UDim2.fromOffset(STAGE_W / 2 - BAR, 398), Size = UDim2.fromOffset(BAR * 2, 24),
+				Position = UDim2.fromOffset(STAGE_W / 2 - BAR, PROMPT_Y - 25), Size = UDim2.fromOffset(BAR * 2, 24),
 			})
 			local percent = text(stage, "0%", 14, Theme.Font, {
-				Position = UDim2.fromOffset(STAGE_W / 2 - BAR, 440), Size = UDim2.fromOffset(BAR * 2, 20), TextTransparency = 0.3,
+				Position = UDim2.fromOffset(STAGE_W / 2 - BAR, PROMPT_Y + 8), Size = UDim2.fromOffset(BAR * 2, 20), TextTransparency = 0.3,
 			})
 			-- text appears behind a few scrambled characters
 			local token = 0
@@ -3815,7 +4232,8 @@ do
 			-- 4. press any button ------------------------------------------------------
 			if opts.WaitForInput ~= false then
 				tween(percent, 0.25, { TextTransparency = 1 })
-				tween(fill, 0.4, { BackgroundTransparency = 0.4, Size = UDim2.new(1, 0, 0, 1) })
+				tween(fill, 0.4, { BackgroundTransparency = 0, Size = UDim2.new(1, 0, 0, 1) })
+				tween(head, 0.3, { BackgroundTransparency = 1 })
 				decode(prompt)
 				ready = true
 				-- starts by itself after a while, so unattended scripts don't hang here
@@ -3826,7 +4244,6 @@ do
 					RunService.RenderStepped:Wait()
 					local e = os.clock() - t
 					if e > 0.8 then status.TextTransparency = 0.3 - 0.3 * math.cos((e - 0.8) * 3) end
-					head.Position = UDim2.fromScale((e * 0.45) % 1, 0.5)
 				end
 			else
 				pause(0.35)
