@@ -390,6 +390,11 @@ local PACK_SETTINGS = {
 	Close    = { Volume = 0.45 },
 	Notify   = { Volume = 0.45 },
 	Error    = { Volume = 0.45 },
+	-- loading screen (Library:ShowLoading)
+	LoadBoot     = { Volume = 0.45 },
+	LoadReveal   = { Volume = 0.60 },
+	LoadStart    = { Volume = 0.55 },
+	LoadAmbience = { Volume = 0.22 },
 }
 Sounds.PackSettings = PACK_SETTINGS
 
@@ -436,6 +441,11 @@ Sounds.DefaultIds = {
 	Tab      = 119766976410441,
 	Toggle   = 71730544519791,
 	Type     = 80491561493228,
+	-- loading screen (Library:ShowLoading)
+	LoadBoot     = 92858380882604,
+	LoadReveal   = 82937701686152,
+	LoadStart    = 123039464284183,
+	LoadAmbience = 92108321870663,
 }
 
 -- Reset: built-in Roblox sounds first (fallback), then the uploaded pack on top.
@@ -1713,6 +1723,12 @@ end
 
 function Library:CreateWindow(opts)
 	opts = opts or {}
+	-- Loading = true, or { Subtitle = ..., Steps = { ... } }: see Library:ShowLoading
+	if opts.Loading then
+		local lo = type(opts.Loading) == "table" and table.clone(opts.Loading) or {}
+		if lo.Title == nil then lo.Title = opts.Title end
+		Library:ShowLoading(lo)
+	end
 	local self = setmetatable({}, Window)
 	self.Title = opts.Title or "Label"
 	self.Size = opts.Size or Vector2.new(640, 420)
@@ -2465,6 +2481,7 @@ function Library:Destroy()
 	for i = #self.Windows, 1, -1 do self.Windows[i]:Destroy() end
 	for i = #self.ModuleLists, 1, -1 do self.ModuleLists[i]:Destroy() end
 	restoreShiftLockKeys()
+	if self._loading then self._loading.Close() end
 	if self._notifyGui then self._notifyGui:Destroy() end
 	notifyHolder = nil
 	hideTip()
@@ -3277,6 +3294,601 @@ function Window:AddSettingsTab(name)
 	tab:AddSection("Unload")
 	tab:AddButton({ Text = "Unload UI", Description = "Turns every feature off and closes the menu completely.", Callback = function() Library:Destroy() end })
 	return tab
+end
+
+--------------------------------------------------------------------------------
+-- Loading screen: black -> glitching letters -> white blocks -> the title over a
+-- night field of lights -> loading bar -> "Press Any Button". Everything is drawn
+-- with frames and text, so no images are needed.
+--   Library:ShowLoading({ Title = "My Script", Steps = { { "Loading data", fn } } })
+--   Library:CreateWindow({ Title = "My Script", Loading = true })   -- or Loading = { ... }
+-- Waits (yields) until the screen is closed. The steps start right away, behind the intro.
+--------------------------------------------------------------------------------
+do
+	local IVORY, INK = Color3.fromRGB(243, 240, 226), Color3.fromRGB(22, 23, 34)
+	local TAN, GOLD = Color3.fromRGB(176, 168, 146), Color3.fromRGB(226, 224, 178)
+	local STAGE_W, STAGE_H = 1000, 600
+	local NOISE = { "-", "=", "/", "\\", "|", "_", ":", ".", "#", "+" }
+	local FILES = { "LoadBoot", "LoadReveal", "LoadStart", "LoadAmbience" }
+
+	local function rand(a, b) return a + (b - a) * math.random() end
+
+	local function frame(parent, props)
+		local f = create("Frame", { BorderSizePixel = 0, BackgroundColor3 = IVORY })
+		for k, v in pairs(props) do f[k] = v end
+		f.Parent = parent
+		return f
+	end
+
+	local function text(parent, str, size, font, props)
+		local l = create("TextLabel", {
+			BackgroundTransparency = 1, Text = str, TextSize = size, FontFace = font, TextColor3 = IVORY,
+			Size = UDim2.fromScale(1, 1),
+		})
+		for k, v in pairs(props or {}) do l[k] = v end
+		l.Parent = parent
+		return l
+	end
+
+	local function dot(parent, x, y, size, color, transparency)
+		local f = frame(parent, {
+			AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(x, y), Size = UDim2.fromOffset(size, size),
+			BackgroundColor3 = color, BackgroundTransparency = transparency,
+		})
+		if size > 3 then create("UICorner", { CornerRadius = UDim.new(0.5, 0), Parent = f }) end
+		return f
+	end
+
+	-- sounds ---------------------------------------------------------------------
+	-- The loading sounds are uploaded ids (Sounds.DefaultIds). One that doesn't load here
+	-- (no permission for the audio, or offline) uses IvoryUI/sounds/Load*.wav instead
+	-- (executor), and without that the normal menu sounds play the same beats.
+	local function soundFile(name)
+		if not (Sounds:CanUseFiles() and fs.isfile) then return end
+		for _, ext in ipairs({ "wav", "ogg", "mp3" }) do
+			local path = ("%s/%s.%s"):format(Sounds.Folder, name, ext)
+			local ok, exists = pcall(fs.isfile, path)
+			if ok and exists then
+				local okAsset, asset = pcall(fs.getcustomasset, path)
+				return okAsset and asset or nil
+			end
+		end
+	end
+
+	local FALLBACK = {
+		LoadBoot = function(alive)
+			for i = 1, 12 do
+				task.delay(0.35 + i * 0.085, function()
+					if alive() then Sounds:Play(i % 4 == 0 and "Toggle" or "Type", { Pitch = rand(0.4, 1.1), Volume = 0.35 }) end
+				end)
+			end
+			task.delay(0.95, function()
+				if alive() then Sounds:Play("Error", { Pitch = 0.6, Volume = 0.4 }) end
+			end)
+		end,
+		LoadReveal = function(alive)
+			Sounds:Play("Open", { Pitch = 0.6 })
+			task.delay(0.3, function()
+				if alive() then Sounds:Play("Notify", { Pitch = 0.5, Volume = 0.4 }) end
+			end)
+		end,
+		LoadStart = function()
+			Sounds:Play("Notify", { Pitch = 0.8, Volume = 0.5 })
+			Sounds:Play("Tab", { Pitch = 0.6 })
+		end,
+	}
+
+	-- backdrop: night sky, horizon glow, a field of lights, big faint rings ----------
+	local function buildField(root, light)
+		local field = frame(root, { Name = "Field", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(1, 1, 1), ClipsDescendants = true, ZIndex = 1 })
+		create("UIGradient", {
+			Rotation = 90, Parent = field,
+			Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Color3.fromRGB(17, 20, 46)), ColorSequenceKeypoint.new(0.42, Color3.fromRGB(29, 38, 72)),
+				ColorSequenceKeypoint.new(0.6, Color3.fromRGB(62, 80, 92)), ColorSequenceKeypoint.new(1, Color3.fromRGB(30, 36, 64)),
+			}),
+		})
+		-- light lying on the horizon
+		for i = 1, 3 do
+			local glow = frame(field, {
+				AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.58), BackgroundColor3 = GOLD,
+				Size = UDim2.fromScale(1, 0.07 * i),
+			})
+			create("UIGradient", { Rotation = 90, Parent = glow, Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0.86), NumberSequenceKeypoint.new(1, 1),
+			}) })
+		end
+
+		local twinkle, drift = {}, {}
+		-- small and packed at the horizon, bigger and softer toward you
+		for i = 1, light and 150 or 360 do
+			local depth = math.random() ^ 2.6
+			local x = 0.5 + (math.random() - 0.5) * (0.9 + depth * 0.3)
+			local d = dot(field, x, 0.575 + depth * 0.45, math.floor(2 + depth * 9), i % 5 == 0 and GOLD or IVORY, 0.1 + depth * 0.55 + rand(0, 0.2))
+			if i % 4 == 0 then table.insert(twinkle, { d, d.BackgroundTransparency, rand(0, 6), rand(0.6, 1.8) }) end
+		end
+		-- out-of-focus lights close to the camera
+		for _ = 1, light and 8 or 18 do
+			local x, y, size = rand(0, 1), rand(0.78, 1.02), rand(24, 60)
+			for ring = 0, 3 do dot(field, x, y, size * (1 - ring * 0.17), IVORY, 0.955) end
+		end
+		-- fireflies and dust that float up
+		for i = 1, light and 10 or 24 do
+			local size = i % 6 == 0 and 14 or math.random(2, 4)
+			table.insert(drift, {
+				F = dot(field, 0, 0, size, GOLD, 0.5), X = rand(0, 1), Y = rand(0, 1), Speed = rand(0.012, 0.035),
+				Phase = rand(0, 6), Base = size > 10 and 0.78 or 0.25,
+			})
+		end
+		-- thin rings reaching in from both sides (the window's own background motif)
+		local rings = {}
+		for i, r in ipairs({ { 0.02, 0.62, 0.95 }, { 0.0, 0.7, 0.72 }, { 0.98, 0.6, 1.0 }, { 1.02, 0.72, 0.78 } }) do
+			local ring = frame(field, {
+				AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(r[1], r[2]), Size = UDim2.fromScale(r[3], r[3]),
+				SizeConstraint = Enum.SizeConstraint.RelativeYY, BackgroundTransparency = 1,
+			})
+			create("UICorner", { CornerRadius = UDim.new(0.5, 0), Parent = ring })
+			local stroke = create("UIStroke", { Color = TAN, Thickness = i % 2 == 0 and 1 or 2, Parent = ring })
+			-- only part of each ring shows, and the visible part turns slowly
+			rings[i] = { create("UIGradient", { Parent = stroke, Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.35, 0.35), NumberSequenceKeypoint.new(0.6, 0.6), NumberSequenceKeypoint.new(1, 1),
+			}) }), i % 2 == 0 and -6 or 4, i * 70 }
+		end
+		-- darker screen edges
+		for _, e in ipairs({ { 0, 0, 0.22, 1, 0 }, { 0.78, 0, 0.22, 1, 180 }, { 0, 0, 1, 0.25, 90 }, { 0, 0.75, 1, 0.25, 270 } }) do
+			local edge = frame(field, { Position = UDim2.fromScale(e[1], e[2]), Size = UDim2.fromScale(e[3], e[4]), BackgroundColor3 = Color3.new(0, 0, 0) })
+			create("UIGradient", { Rotation = e[5], Transparency = NumberSequence.new(0.35, 1), Parent = edge })
+		end
+
+		return field, function(t, dt)
+			for _, w in ipairs(twinkle) do w[1].BackgroundTransparency = math.clamp(w[2] + math.sin(t * w[4] + w[3]) * 0.25, 0, 1) end
+			for _, p in ipairs(drift) do
+				p.Y -= p.Speed * dt
+				if p.Y < -0.03 then p.X, p.Y = rand(0, 1), 1.03 end
+				p.F.Position = UDim2.fromScale(p.X + math.sin(t * 0.5 + p.Phase) * 0.012, p.Y)
+				p.F.BackgroundTransparency = math.clamp(p.Base + math.sin(t * 1.3 + p.Phase) * 0.2, 0, 1)
+			end
+			for _, r in ipairs(rings) do r[1].Rotation = r[3] + t * r[2] end
+		end
+	end
+
+	-- title: light letters on the left; to the right white pixels take over and the
+	-- letters on them turn dark. Each white cell holds its own clipped copy of the title.
+	local function buildTitle(stage, title, font)
+		local size = 92
+		local bounds = measureText(title, size, font)
+		if bounds.X > STAGE_W - 120 then
+			size = math.max(24, math.floor(size * (STAGE_W - 120) / bounds.X))
+			bounds = measureText(title, size, font)
+		end
+		local ROWS = 8
+		local cell = math.ceil(size * 0.96 / ROWS)
+		local H = cell * ROWS
+		local cols = math.ceil((bounds.X + cell * 2) / cell)
+		local W = cols * cell
+		local holder = frame(stage, {
+			Name = "Title", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(STAGE_W / 2, 225),
+			Size = UDim2.fromOffset(W, H), BackgroundTransparency = 1, Visible = false,
+		})
+		text(holder, title, size, font, { Name = "Light" })
+
+		local function addCell(parent, col, row, span, color)
+			local f = frame(parent, {
+				Position = UDim2.fromOffset(col * cell, row * cell), Size = UDim2.fromOffset(span * cell, cell + 1), -- +1: no gaps when scaled
+				BackgroundColor3 = color or IVORY, ClipsDescendants = true, ZIndex = 3,
+			})
+			text(f, title, size, font, {
+				Size = UDim2.fromOffset(W, H), Position = UDim2.fromOffset(-col * cell, -row * cell), TextColor3 = INK, ZIndex = 4,
+			})
+			return f
+		end
+
+		-- the solid part starts further right near the top, with loose pixels before it
+		for row = 0, ROWS - 1 do
+			local start = math.floor(cols * ({ 0.9, 0.84, 0.76, 0.7, 0.64, 0.6, 0.56, 0.53 })[row + 1]) + math.random(-1, 1)
+			start = math.clamp(start, 0, cols - 1)
+			addCell(holder, start, row, cols - start)
+			for col = math.max(0, start - 8), start - 2 do
+				if math.random() < 0.1 + (col - start + 8) * 0.04 then
+					addCell(holder, col, row, 1, math.random() < 0.2 and TAN or IVORY)
+				end
+			end
+		end
+		return {
+			Holder = holder, W = W, H = H, Size = size,
+			-- a short burst of extra pixels
+			Glitch = function(count)
+				local burst = frame(holder, { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 5 })
+				for _ = 1, count do
+					local span = math.random(1, 4)
+					addCell(burst, math.random(0, math.max(0, cols - span)), math.random(0, ROWS - 1), span, math.random() < 0.25 and TAN or IVORY)
+				end
+				return burst
+			end,
+		}
+	end
+
+	function Library:ShowLoading(opts)
+		opts = type(opts) == "table" and opts or {}
+		if self._loading then self._loading.Close() end
+
+		local title = tostring(opts.Title or "Ivory UI")
+		local prompt = tostring(opts.Prompt or "Press Any Button")
+		local titleFont = opts.TitleFont and (typeof(opts.TitleFont) == "Font" and opts.TitleFont or makeFont(opts.TitleFont))
+			or makeFont(Enum.Font.Garamond, Enum.FontWeight.Medium)
+		local audio = opts.Sound ~= false
+		local steps = {}
+		for _, s in ipairs(opts.Steps or {}) do
+			if type(s) == "table" then
+				table.insert(steps, { tostring(s.Text or s[1] or "Loading"), s.Callback or s[2] })
+			else
+				table.insert(steps, { tostring(s) })
+			end
+		end
+		if #steps == 0 then
+			steps = {
+				{ "Waiting for the game", function() if not game:IsLoaded() then game.Loaded:Wait() end end },
+				{ "Loading sounds", function() Sounds:Preload() end },
+				{ "Starting " .. title },
+			}
+		end
+
+		local gui = create("ScreenGui", {
+			Name = "IvoryUI_Loading", ResetOnSpawn = false, IgnoreGuiInset = true,
+			ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 1100,
+		})
+		mountGui(gui)
+
+		local connections, sounds = {}, {}
+		local open = true
+		local function alive() return open and gui.Parent ~= nil end
+		local function close()
+			open = false
+			for _, c in ipairs(connections) do c:Disconnect() end
+			for _, s in pairs(sounds) do s:Destroy() end
+			gui:Destroy()
+			self._loading = nil
+		end
+		self._loading = { Gui = gui, Close = close }
+
+		-- the real work runs behind the show
+		local doneSteps, started = 0, os.clock()
+		task.spawn(function()
+			for i, s in ipairs(steps) do
+				if not alive() then return end
+				if type(s[2]) == "function" then
+					local ok, err = pcall(s[2])
+					if not ok then warn("[IvoryUI] loading step '" .. s[1] .. "' failed: " .. tostring(err)) end
+				end
+				doneSteps = i
+			end
+		end)
+
+		local function play(name)
+			if not (audio and alive()) then return end
+			if sounds[name] and sounds[name].IsLoaded then
+				if Sounds.Enabled then
+					sounds[name].Volume = Sounds.Registry[name].Volume * Sounds.MasterVolume
+					sounds[name]:Play()
+				end
+			elseif FALLBACK[name] then
+				FALLBACK[name](alive)
+			end
+		end
+
+		local function show()
+			-- a button, so clicks don't reach the game and a locked mouse is freed
+			local root = create("TextButton", {
+				Name = "Root", Text = "", AutoButtonColor = false, Modal = true, BorderSizePixel = 0,
+				BackgroundColor3 = Color3.fromRGB(13, 13, 18), Size = UDim2.fromScale(1, 1), Parent = gui,
+			})
+			local field, animate = buildField(root, IS_TOUCH)
+			if opts.Background then
+				create("ImageLabel", {
+					BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Crop,
+					Image = normalizeId(opts.Background), ZIndex = 2, Parent = field,
+				})
+			end
+			local shade = frame(root, { Name = "Shade", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.fromRGB(13, 13, 18), ZIndex = 2 })
+			local stage = frame(root, {
+				Name = "Stage", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+				Size = UDim2.fromOffset(STAGE_W, STAGE_H), BackgroundTransparency = 1, ZIndex = 3,
+			})
+			table.insert(connections, autoScale(gui, create("UIScale", { Parent = stage }), STAGE_W, STAGE_H, 24, 24, 1.6))
+
+			-- input: anything answers the prompt; click / Space / Enter / Esc before it skips ahead
+			local skip, ready, pressed = false, false, false
+			table.insert(connections, UserInputService.InputBegan:Connect(function(input)
+				local kind, key = input.UserInputType, input.KeyCode
+				local pad = kind.Name:match("^Gamepad") ~= nil
+				local click = kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch
+				if ready then
+					if click or pad or (kind == Enum.UserInputType.Keyboard and not isTyping()) then pressed = true end
+				elseif click or key == Enum.KeyCode.Space or key == Enum.KeyCode.Return or key == Enum.KeyCode.Escape or key == Enum.KeyCode.ButtonA then
+					skip = true
+				end
+			end))
+			local function pause(seconds)
+				local t = os.clock()
+				while alive() and not skip and os.clock() - t < seconds do RunService.RenderStepped:Wait() end
+				return alive()
+			end
+
+			-- load the sounds first so they start in time with the picture
+			if audio then
+				local waiting = {}
+				for _, name in ipairs(FILES) do
+					local e = Sounds.Registry[name]
+					if e then
+						sounds[name] = create("Sound", {
+							Name = "IvoryUI_" .. name, SoundId = e.Id, Volume = 0, PlaybackSpeed = e.Pitch,
+							Looped = name == "LoadAmbience", Parent = SoundService,
+						})
+						table.insert(waiting, sounds[name])
+					end
+				end
+				local function waitLoaded(seconds)
+					local t = os.clock()
+					while alive() and os.clock() - t < seconds do
+						local all = true
+						for _, s in ipairs(waiting) do all = all and s.IsLoaded end
+						if all then return end
+						task.wait()
+					end
+				end
+				waitLoaded(1.5)
+				local swapped = false
+				for name, s in pairs(sounds) do
+					local file = not s.IsLoaded and soundFile(name)
+					if file then s.SoundId, swapped = file, true end
+				end
+				if swapped then waitLoaded(0.5) end
+			end
+
+			local logo = buildTitle(stage, title, titleFont)
+			local clock = 0
+			table.insert(connections, RunService.RenderStepped:Connect(function(dt)
+				clock += dt
+				animate(clock, dt)
+			end))
+
+			-- 1. glitching letters ---------------------------------------------------
+			play("LoadBoot")
+			tween(shade, 0.35, { BackgroundColor3 = Color3.fromRGB(34, 32, 33) })
+			if not pause(0.35) then return end
+			local glitch = frame(stage, { Name = "Glitch", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 })
+			local letters, count = {}, utf8.len(title) or #title
+			local shown = math.min(count, 28)
+			for layer = 1, 2 do
+				local i = 0
+				for _, code in utf8.codes(utf8.len(title) and title or "LOADING") do
+					i += 1
+					if i > shown then break end
+					local char = utf8.char(code)
+					local holder = frame(glitch, { Size = UDim2.fromOffset(40, 40), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1 })
+					-- red and cyan copies a few pixels apart: a cheap color split
+					text(holder, char, 34, Theme.Font, { TextColor3 = Color3.fromRGB(255, 92, 80), TextTransparency = 0.35, Position = UDim2.fromOffset(-3, 0) })
+					text(holder, char, 34, Theme.Font, { TextColor3 = Color3.fromRGB(90, 220, 235), TextTransparency = 0.35, Position = UDim2.fromOffset(3, 0) })
+					text(holder, char, 34, Theme.Font)
+					table.insert(letters, { holder, i - (shown + 1) / 2, layer })
+				end
+			end
+			local ghosts = {}
+			for i = 1, 3 do
+				ghosts[i] = text(glitch, title, logo.Size, titleFont, { Visible = false, TextColor3 = ({ Color3.fromRGB(255, 120, 100), Color3.fromRGB(120, 220, 230), IVORY })[i] })
+			end
+			local t0 = os.clock()
+			while alive() and not skip and os.clock() - t0 < 1.1 do
+				local t = os.clock() - t0
+				local flash = t > 0.6 and t < 0.8 -- the whole title jumps in for a moment
+				local spread = (t < 0.35 and 340 or 620) / shown
+				for _, l in ipairs(letters) do
+					l[1].Visible = math.random() > (l[3] == 2 and 0.55 or 0.15)
+					l[1].Position = UDim2.fromOffset(STAGE_W / 2 + l[2] * spread * (l[3] == 2 and 0.7 or 1) + rand(-9, 9), 225 + rand(-6, 6) * l[3])
+					l[1].Rotation = math.random() < 0.35 and 180 or 0
+				end
+				for i, g in ipairs(ghosts) do
+					g.Visible = flash
+					g.Position = UDim2.fromOffset(rand(-70, 70), 225 - STAGE_H / 2 + i * 3)
+				end
+				task.wait(0.055)
+			end
+			glitch:Destroy()
+			if not alive() then return end
+
+			-- 2. white blocks, then the title --------------------------------------------
+			play("LoadReveal")
+			tween(shade, 1.6, { BackgroundTransparency = 1 }, Enum.EasingStyle.Sine)
+			local block = logo.H * 0.85
+			for _ = 1, 3 do
+				local blocks = frame(stage, { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1 })
+				for col = 0, math.ceil(logo.W / block) - 1 do
+					for row = 0, 1 do
+						if math.random() < 0.45 then
+							frame(blocks, {
+								Position = UDim2.fromOffset(STAGE_W / 2 - logo.W / 2 + col * block, 225 - block + row * block),
+								Size = UDim2.fromOffset(block + 1, block + 1),
+							})
+						end
+					end
+				end
+				pause(0.085)
+				blocks:Destroy()
+				if not alive() then return end
+			end
+			logo.Holder.Visible = true
+			local line = frame(stage, {
+				AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.fromOffset(STAGE_W / 2, 225 + logo.H / 2 + 6), Size = UDim2.fromOffset(0, 1), BackgroundTransparency = 0.2,
+			})
+			create("UIGradient", { Parent = line, Transparency = NumberSequence.new({
+				NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.2, 0), NumberSequenceKeypoint.new(0.8, 0), NumberSequenceKeypoint.new(1, 1),
+			}) })
+			tween(line, 0.9, { Size = UDim2.fromOffset(math.min(STAGE_W, logo.W + 240), 1) })
+			if opts.Subtitle then
+				local sub = text(stage, tostring(opts.Subtitle), 18, Theme.Font, {
+					Position = UDim2.fromOffset(0, 225 + logo.H / 2 + 18), Size = UDim2.fromOffset(STAGE_W, 24), TextTransparency = 0.15,
+				})
+				typewrite(sub, 0.03)
+			end
+			if opts.Footer then
+				text(stage, tostring(opts.Footer), 14, Theme.Font, {
+					Position = UDim2.fromOffset(0, STAGE_H - 34), Size = UDim2.fromOffset(STAGE_W, 20), TextTransparency = 0.35,
+				})
+			end
+			-- settle: bursts of pixels right after it lands, then one now and then
+			task.spawn(function()
+				for i = 1, 6 do
+					if not alive() then return end
+					local burst = logo.Glitch(16 - i * 2)
+					task.wait(0.06)
+					burst:Destroy()
+				end
+				while alive() do
+					task.wait(rand(1.2, 3.2))
+					for _ = 1, 3 do
+						if not alive() then return end
+						local burst = logo.Glitch(math.random(2, 7))
+						task.wait(0.05)
+						burst:Destroy()
+					end
+				end
+			end)
+			if sounds.LoadAmbience and Sounds.Enabled and opts.Ambience ~= false then
+				sounds.LoadAmbience:Play()
+				tween(sounds.LoadAmbience, 2, { Volume = Sounds.Registry.LoadAmbience.Volume * Sounds.MasterVolume }, Enum.EasingStyle.Linear)
+			end
+			if not pause(0.45) then return end
+
+			-- 3. loading bar ---------------------------------------------------------
+			local BAR = 300
+			local bar = frame(stage, {
+				Name = "Bar", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(STAGE_W / 2, 430), Size = UDim2.fromOffset(0, 1), BackgroundTransparency = 0.55,
+			})
+			tween(bar, 0.35, { Size = UDim2.fromOffset(BAR, 1) })
+			local fill = frame(bar, { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.new(0, 0, 0, 3) })
+			local head = frame(bar, { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(6, 6), Rotation = 45 })
+			local status = text(stage, "", 18, Theme.Font, {
+				Position = UDim2.fromOffset(STAGE_W / 2 - BAR, 398), Size = UDim2.fromOffset(BAR * 2, 24),
+			})
+			local percent = text(stage, "0%", 14, Theme.Font, {
+				Position = UDim2.fromOffset(STAGE_W / 2 - BAR, 440), Size = UDim2.fromOffset(BAR * 2, 20), TextTransparency = 0.3,
+			})
+			-- text appears behind a few scrambled characters
+			local token = 0
+			local function decode(str)
+				token += 1
+				local mine = token
+				local n = utf8.len(str)
+				if not n then status.Text = str return end
+				task.spawn(function()
+					for i = 0, n do
+						if mine ~= token or not alive() then return end
+						local noise = {}
+						for j = 1, math.min(5, n - i) do noise[j] = NOISE[math.random(#NOISE)] end
+						status.Text = str:sub(1, utf8.offset(str, i + 1) - 1) .. table.concat(noise)
+						if i % 2 == 0 and audio then Sounds:Play("Type", { Volume = 0.15 }) end
+						task.wait(0.025)
+					end
+				end)
+			end
+
+			local minTime, maxTime = math.max(0.1, tonumber(opts.MinTime) or 1.6), tonumber(opts.MaxTime) or 30
+			local value, current = 0, 0
+			while alive() and value < 1 do
+				local dt = RunService.RenderStepped:Wait()
+				local late = os.clock() - started > maxTime -- a stuck step never locks the screen
+				local target = late and 1 or doneSteps / #steps
+				-- creep a little into the running step so the bar never looks frozen
+				local limit = target >= 1 and 1 or target + 0.6 / #steps
+				value = math.min(value + dt / (skip and 0.25 or minTime), math.max(value, limit))
+				local index = math.clamp(math.floor(value * #steps) + 1, 1, #steps)
+				if index ~= current then
+					current = index
+					decode(steps[index][1])
+				end
+				fill.Size = UDim2.new(value, 0, 0, 3)
+				head.Position = UDim2.fromScale(value, 0.5)
+				percent.Text = math.floor(value * 100) .. "%"
+			end
+			if not alive() then return end
+
+			-- 4. press any button ------------------------------------------------------
+			if opts.WaitForInput ~= false then
+				tween(percent, 0.25, { TextTransparency = 1 })
+				tween(fill, 0.4, { BackgroundTransparency = 0.4, Size = UDim2.new(1, 0, 0, 1) })
+				decode(prompt)
+				ready = true
+				-- starts by itself after a while, so unattended scripts don't hang here
+				local timeout = opts.Timeout
+				if timeout == nil then timeout = 15 end
+				local t = os.clock()
+				while alive() and not pressed and not (timeout and os.clock() - t > timeout) do
+					RunService.RenderStepped:Wait()
+					local e = os.clock() - t
+					if e > 0.8 then status.TextTransparency = 0.3 - 0.3 * math.cos((e - 0.8) * 3) end
+					head.Position = UDim2.fromScale((e * 0.45) % 1, 0.5)
+				end
+			else
+				pause(0.35)
+			end
+			if not alive() then return end
+
+			-- 5. out: the title breaks up, then blocks cover the screen and clear away ----
+			play("LoadStart")
+			token += 1
+			status.Text, status.TextTransparency = opts.WaitForInput ~= false and prompt or steps[#steps][1], 0
+			if sounds.LoadAmbience then tween(sounds.LoadAmbience, 0.7, { Volume = 0 }, Enum.EasingStyle.Linear) end
+			for i = 1, 4 do
+				local burst = logo.Glitch(8 + i * 8)
+				status.Visible = i % 2 == 0
+				task.wait(0.05)
+				burst:Destroy()
+				if not alive() then return end
+			end
+			local cover = frame(gui, { Name = "Cover", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ZIndex = 10 })
+			local tiles, COLS, ROWS = {}, 12, 7
+			for col = 0, COLS - 1 do
+				for row = 0, ROWS - 1 do
+					table.insert(tiles, frame(cover, {
+						Position = UDim2.fromScale(col / COLS, row / ROWS), Size = UDim2.new(1 / COLS, 1, 1 / ROWS, 1), Visible = false,
+						BackgroundColor3 = math.random() < 0.12 and TAN or IVORY,
+					}))
+				end
+			end
+			for pass = 1, 2 do
+				for i = #tiles, 2, -1 do
+					local j = math.random(i)
+					tiles[i], tiles[j] = tiles[j], tiles[i]
+				end
+				for i, tile in ipairs(tiles) do
+					tile.Visible = pass == 1
+					if i % 7 == 0 then
+						RunService.RenderStepped:Wait()
+						if not alive() then return end
+					end
+				end
+				root.Visible = false
+				root.Modal = false
+			end
+			-- let the last sound ring out after the screen is gone
+			local last = sounds.LoadStart
+			if last then
+				sounds.LoadStart = nil
+				Debris:AddItem(last, 4)
+			end
+		end
+
+		-- a broken animation must never stop your script
+		local ok, err = pcall(show)
+		if not ok and open then warn("[IvoryUI] loading screen error: " .. tostring(err)) end
+		if open then close() end
+		-- unloaded (or the script was run again) while this was up: the old run stops here
+		if self.Unloaded then coroutine.yield() end
+		-- closed early or failed: still wait for your steps
+		while doneSteps < #steps and os.clock() - started < (tonumber(opts.MaxTime) or 30) and not self.Unloaded do task.wait() end
+		if type(opts.Callback) == "function" then safeCall(opts.Callback) end
+		return ok
+	end
 end
 
 --------------------------------------------------------------------------------
