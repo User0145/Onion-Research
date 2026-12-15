@@ -1372,9 +1372,11 @@ function Tab:AddSlider(opts)
 		Name = "Value", BackgroundColor3 = Theme.Dark, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.new(0, 10, 0.5, 0), Size = UDim2.fromOffset(30, 20), ZIndex = 2, Parent = row,
 	})
-	local boxText = create("TextLabel", {
+	-- the number is a TextBox: click it and type an exact value (Enter / click away to apply)
+	local boxText = create("TextBox", {
 		BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1), FontFace = Theme.FontBold, TextSize = 14,
-		TextColor3 = Theme.TextLight, Text = fmt(value) .. suffix, ZIndex = 2, Parent = box,
+		TextColor3 = Theme.TextLight, Text = fmt(value) .. suffix, ZIndex = 5, ClearTextOnFocus = true,
+		PlaceholderText = "", Parent = box,
 	})
 	local TRACK_W = opts.TrackWidth or 150
 	local label = makeLabel(row, opts.Text or "Slider", 48, TRACK_W + 30)
@@ -1439,6 +1441,26 @@ function Tab:AddSlider(opts)
 		return changed
 	end
 	function obj:Get() return value end
+
+	boxText.Focused:Connect(function() hover.Apply(true) end)
+	boxText.FocusLost:Connect(function()
+		local n = tonumber((boxText.Text:gsub(",", "."):match("%-?%d+%.?%d*")))
+		if n then obj:Set(n) end
+		render()
+		if not hover.Hovered then hover.Apply(false) end
+	end)
+	-- fine tuning: point at the slider and press Left / Right (hold Shift for 10 steps,
+	-- Ctrl for 50 steps; Home / End jump to the min / max)
+	window:_connect(UserInputService.InputBegan:Connect(function(input)
+		if not hover.Hovered or boxText:IsFocused() or UserInputService:GetFocusedTextBox() then return end
+		local k = input.KeyCode
+		local step = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) and 50
+			or UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) and 10 or 1
+		if k == Enum.KeyCode.Left then obj:Set(value - inc * step)
+		elseif k == Enum.KeyCode.Right then obj:Set(value + inc * step)
+		elseif k == Enum.KeyCode.Home then obj:Set(min)
+		elseif k == Enum.KeyCode.End then obj:Set(max) end
+	end))
 
 	local function fromX(x)
 		local r = math.clamp((x - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
@@ -1792,6 +1814,7 @@ function Window:_connect(conn)
 	return conn
 end
 
+local searchText -- (defined below, used by the search suggestions)
 function Library:CreateWindow(opts)
 	opts = opts or {}
 	-- Loading = true, or { Subtitle = ..., Steps = { ... } }: see Library:ShowLoading
@@ -2084,9 +2107,138 @@ function Library:CreateWindow(opts)
 			PlaceholderColor3 = Theme.Muted, Text = "", ClearTextOnFocus = false,
 			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Parent = searchRow,
 		})
-		self.SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
-			self:Search(self.SearchBox.Text)
+		self.SearchBox.Size = UDim2.new(1, -62, 1, 0)
+		local clear = create("TextButton", {
+			Name = "Clear", BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -4, 0.5, 0),
+			Size = UDim2.fromOffset(22, 22), FontFace = Theme.FontBold, TextSize = 16, TextColor3 = Theme.Dark,
+			Text = "X", Visible = false, Parent = searchRow,
+		})
+		clear.MouseButton1Click:Connect(function()
+			self.SearchBox.Text = ""
+			self.SearchBox:CaptureFocus()
 		end)
+		-- Suggestions: a list under the box with the best matches ("Option  -  Tab > Section").
+		-- Click one (or press Enter for the first) to jump to it: opens its tab and scrolls to it.
+		local suggest = create("Frame", {
+			Name = "Suggest", BackgroundColor3 = Theme.Item, BorderSizePixel = 0, Visible = false, ZIndex = 60,
+			Size = UDim2.fromOffset(320, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = self.Gui,
+		})
+		create("UIStroke", { Color = Theme.Dark, Thickness = 1, Parent = suggest })
+		create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = suggest })
+		local current = {}
+		local function textOf(item)
+			if item:IsA("TextLabel") and item.Text ~= "" then return item.Text end
+			for _, d in ipairs(item:GetDescendants()) do
+				if d:IsA("TextLabel") and (d.Name == "Label" or item.Name == "Section") and d.Text ~= "" then return d.Text end
+			end
+			return nil
+		end
+		local function collect(q)
+			local list = {}
+			for _, tab in ipairs(self.Tabs) do
+				local items = {}
+				for _, item in ipairs(tab.Page:GetChildren()) do
+					if item:IsA("GuiObject") and item ~= tab.TitleLabel and item.Name ~= "Ghost" then table.insert(items, item) end
+				end
+				table.sort(items, function(a, b) return a.LayoutOrder < b.LayoutOrder end)
+				local sectionName
+				for _, item in ipairs(items) do
+					local name = textOf(item)
+					if item.Name == "Section" then
+						sectionName = name
+					elseif name and not (self._searchSaved and self._searchSaved[item] == false) then
+						local lname = string.lower(name)
+						local score
+						if lname == q then score = 0
+						elseif lname:sub(1, #q) == q then score = 1
+						elseif lname:find(q, 1, true) then score = 2
+						elseif searchText(item):find(q, 1, true) then score = 3 end
+						if score then
+							table.insert(list, { item = item, tab = tab, name = name, section = sectionName, score = score, order = #list })
+						end
+					end
+				end
+			end
+			table.sort(list, function(a, b)
+				if a.score ~= b.score then return a.score < b.score end
+				return a.order < b.order
+			end)
+			return list
+		end
+		local function reveal(e)
+			self.SearchBox.Text = ""
+			self:SelectTab(e.tab, true)
+			task.spawn(function()
+				task.wait(0.12)
+				local page = e.tab.Page
+				if e.item.Parent == page then
+					local y = e.item.AbsolutePosition.Y - page.AbsolutePosition.Y + page.CanvasPosition.Y - 44
+					page.CanvasPosition = Vector2.new(0, math.max(0, y))
+				end
+			end)
+		end
+		local function refreshSuggest()
+			for _, c in ipairs(suggest:GetChildren()) do
+				if c:IsA("TextButton") then c:Destroy() end
+			end
+			local q = string.lower(self.SearchBox.Text):gsub("^%s+", ""):gsub("%s+$", "")
+			current = {}
+			if q == "" or not self.SearchBox:IsFocused() then suggest.Visible = false return end
+			local list = collect(q)
+			for i = 1, math.min(#list, 7) do
+				local e = list[i]
+				current[i] = e
+				local btn = create("TextButton", {
+					Name = "Entry", AutoButtonColor = false, Text = "", BackgroundColor3 = Theme.Item, BorderSizePixel = 0,
+					Size = UDim2.new(1, 0, 0, 40), LayoutOrder = i, ZIndex = 61, Parent = suggest,
+				})
+				create("TextLabel", {
+					BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 3), Size = UDim2.new(1, -20, 0, 20), FontFace = Theme.Font,
+					TextSize = 16, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+					Text = e.name, ZIndex = 62, Parent = btn,
+				})
+				create("TextLabel", {
+					BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 22), Size = UDim2.new(1, -20, 0, 14), FontFace = Theme.Font,
+					TextSize = 12, TextColor3 = Theme.Muted, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+					Text = (e.tab.Name or "") .. (e.section and ("  >  " .. e.section) or ""), ZIndex = 62, Parent = btn,
+				})
+				btn.MouseEnter:Connect(function() btn.BackgroundColor3 = Theme.TextLight end)
+				btn.MouseLeave:Connect(function() btn.BackgroundColor3 = Theme.Item end)
+				btn.MouseButton1Down:Connect(function() reveal(e) end)
+			end
+			if #list == 0 then
+				local none = create("TextButton", {
+					Name = "Entry", AutoButtonColor = false, Text = "No matches", FontFace = Theme.Font, TextSize = 15,
+					TextColor3 = Theme.Muted, BackgroundColor3 = Theme.Item, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 32), ZIndex = 61, Parent = suggest,
+				})
+			end
+			local abs, gabs = searchRow.AbsolutePosition, self.Gui.AbsolutePosition
+			suggest.Position = UDim2.fromOffset(abs.X - gabs.X, abs.Y - gabs.Y + searchRow.AbsoluteSize.Y + 4)
+			suggest.Size = UDim2.fromOffset(math.max(320, searchRow.AbsoluteSize.X), 0)
+			suggest.Visible = true
+		end
+		self.SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+			clear.Visible = self.SearchBox.Text ~= ""
+			self:Search(self.SearchBox.Text)
+			refreshSuggest()
+		end)
+		self.SearchBox.Focused:Connect(refreshSuggest)
+		self.SearchBox.FocusLost:Connect(function(enter)
+			if enter and current[1] then reveal(current[1]) end
+			task.delay(0.2, function() suggest.Visible = false end)
+		end)
+		-- Ctrl+F jumps to the search box; Esc inside it clears it
+		self:_connect(UserInputService.InputBegan:Connect(function(input)
+			if input.KeyCode == Enum.KeyCode.F and (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl))
+				and not UserInputService:GetFocusedTextBox() then
+				local before = self.SearchBox.Text
+				self.SearchBox:CaptureFocus()
+				task.defer(function() self.SearchBox.Text = before end)
+			elseif input.KeyCode == Enum.KeyCode.Escape and self.SearchBox:IsFocused() then
+				self.SearchBox.Text = ""
+				self.SearchBox:ReleaseFocus()
+			end
+		end))
 	end
 
 	create("Frame", { BackgroundColor3 = Theme.Line, BorderSizePixel = 0, Position = UDim2.new(0, SW, 0, -9), Size = UDim2.new(0, 3, 1, 18), Parent = body })
@@ -2333,7 +2485,7 @@ end
 
 -- Shows only the options matching `query` (name or description, any case) in every
 -- tab. Sections stay when one of their options matches. "" shows everything again.
-local function searchText(item)
+function searchText(item)
 	local parts = {}
 	if item:IsA("TextLabel") then table.insert(parts, item.Text) end
 	if Library._desc[item] then table.insert(parts, Library._desc[item]) end
