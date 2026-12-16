@@ -3,7 +3,6 @@ local KING_LEGACY_SCRIPT = "https://raw.githubusercontent.com/User0145/Onion-Res
 local PlaceScripts = {
 	[89528376983973]  = "https://raw.githubusercontent.com/User0145/Onion-Research/refs/heads/main/MazePVPOPENSRC.lua",
 	[14807448145]     = "https://raw.githubusercontent.com/User0145/Onion-Research/refs/heads/main/ThaiBanCity.lua",
-	[75616037906915]  = "https://api.luarmor.net/files/v4/loaders/344a343af64b2fec542d7ffd11cf8ac4.lua",
 	[103854444055060] = "https://raw.githubusercontent.com/User0145/Onion-Research/refs/heads/main/SilentAssassins.lua",
 }
 
