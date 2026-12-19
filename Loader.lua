@@ -1,7 +1,7 @@
 local KING_LEGACY_SCRIPT = "https://raw.githubusercontent.com/User0145/Onion-Research/refs/heads/main/KingLegacy.lua"
 
 local PlaceScripts = {
-	[75616037906915] = "",
+	[75616037906915] = "https://raw.githubusercontent.com/User0145/Onion-Research/refs/heads/main/RW%20-%20Public-obfuscated.lua",
 }
 
 local url = PlaceScripts[game.PlaceId] or KING_LEGACY_SCRIPT
