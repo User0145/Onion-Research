@@ -895,8 +895,13 @@ Library.ThemePresets = {
 		Dark = rgb(38, 40, 40), Header = rgb(124, 20, 26), Text = rgb(38, 40, 40),
 		TextLight = rgb(243, 238, 230), Line = rgb(175, 160, 148), Notify = rgb(249, 245, 239),
 	},
+	["Angelcore"] = { -- pearl white, pale sky blue and antique gold
+		Backdrop = rgb(246, 243, 238), Panel = rgb(252, 250, 246), Item = rgb(224, 231, 244),
+		Dark = rgb(78, 90, 128), Header = rgb(146, 114, 56), Text = rgb(78, 90, 128),
+		TextLight = rgb(255, 252, 245), Line = rgb(214, 200, 164), Notify = rgb(255, 254, 250),
+	},
 }
-Library.ThemeOrder = { "YoRHa", "Black Box", "Machine Lifeform", "Resistance Camp", "Red Girls", "Emil Night", "Pod White", "A2 Crimson", "A1" }
+Library.ThemeOrder = { "YoRHa", "Black Box", "Machine Lifeform", "Resistance Camp", "Red Girls", "Emil Night", "Pod White", "A2 Crimson", "A1", "Angelcore" }
 
 -- A full theme from 4 colors: window background, option rows, accent (text, squares,
 -- hover fill) and light (text on the accent, title text).
