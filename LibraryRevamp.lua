@@ -36,8 +36,33 @@ local Theme = {
 Library.Theme = Theme
 
 -- Muted (placeholder text) follows the other colors unless a theme sets its own.
-local function mutedOf(t) return t.Item:Lerp(t.Text, 0.55) end
+local function mutedOf(t) return t.Item:Lerp(t.Text, 0.7) end
 Theme.Muted = mutedOf(Theme)
+
+-- Switching themes finds what each color is for (its key above) by the color itself, so no two
+-- keys may share one: a color that is already taken moves by 1/255, which can't be seen.
+-- White, black and Roblox's default grey stay out of it: pictures, shadows and flashes use them.
+local THEME_KEYS = { "Dark", "TextLight", "Header", "Backdrop", "Panel", "Item", "Line", "Notify", "Text", "Muted" }
+local roleOf = {} -- color as hex -> key
+local function separateColors()
+	table.clear(roleOf)
+	local taken = { ffffff = true, ["000000"] = true, a3a2a5 = true }
+	for _, key in ipairs(THEME_KEYS) do
+		local c = Theme[key]
+		local r, g, b = math.round(c.R * 255), math.round(c.G * 255), math.round(c.B * 255)
+		local step = b < 128 and 1 or -1
+		local color = Color3.fromRGB(r, g, b)
+		while taken[color:ToHex():lower()] do
+			b += step
+			color = Color3.fromRGB(r, g, b)
+		end
+		local hex = color:ToHex():lower()
+		taken[hex] = true
+		roleOf[hex] = key
+		Theme[key] = color
+	end
+end
+separateColors()
 
 -- Fonts are Font objects (FontFace), so custom font files work too.
 local function makeFont(source, weight)
@@ -103,10 +128,49 @@ local function create(class, props, children)
 	return inst
 end
 
-local function tween(inst, time, props, style, dir)
-	local t = TweenService:Create(inst, TweenInfo.new(time, style or Enum.EasingStyle.Quart, dir or Enum.EasingDirection.Out), props)
+-- Colors that are fading right now: [instance][property] = { Tween, Role }. A theme change
+-- sends them to the new color instead of letting them end on the old theme's.
+local fading = {}
+local function playTween(inst, info, props)
+	local t = TweenService:Create(inst, info, props)
 	t:Play()
 	return t
+end
+local function tween(inst, time, props, style, dir)
+	local info = TweenInfo.new(time, style or Enum.EasingStyle.Quart, dir or Enum.EasingDirection.Out)
+	local colors, rest
+	for prop, value in pairs(props) do
+		if typeof(value) == "Color3" then
+			colors = colors or {}
+			colors[prop] = value
+		else
+			rest = rest or {}
+			rest[prop] = value
+		end
+	end
+	-- colors run on their own, so replacing a color never stops a move or a resize
+	local last
+	for prop, value in pairs(colors or {}) do
+		local entry = { Role = roleOf[value:ToHex():lower()] }
+		local t = TweenService:Create(inst, info, { [prop] = value })
+		entry.Tween = t
+		local mine = fading[inst]
+		if not mine then
+			mine = {}
+			fading[inst] = mine
+		end
+		mine[prop] = entry
+		t.Completed:Connect(function()
+			if mine[prop] == entry then
+				mine[prop] = nil
+				if next(mine) == nil and fading[inst] == mine then fading[inst] = nil end
+			end
+		end)
+		t:Play()
+		last = t
+	end
+	if rest then last = playTween(inst, info, rest) end
+	return last
 end
 
 local function safeCall(fn, ...)
@@ -213,10 +277,13 @@ local function typewrite(label, speed)
 	local count = utf8.len(label.ContentText) or #label.ContentText
 	label.MaxVisibleGraphemes = 0
 	task.spawn(function()
-		for i = 1, count do
+		local start = os.clock()
+		while true do
 			if typeTokens[label] ~= token or not label.Parent then return end
-			label.MaxVisibleGraphemes = i
-			task.wait(speed or 0.02)
+			local shown = math.floor((os.clock() - start) / (speed or 0.02)) + 1
+			if shown >= count then break end
+			label.MaxVisibleGraphemes = shown
+			RunService.Heartbeat:Wait()
 		end
 		if typeTokens[label] == token then label.MaxVisibleGraphemes = -1 end
 	end)
@@ -845,8 +912,7 @@ end
 --   Library:SetTheme({ Dark = Color3.new(...) }) -- or any Theme keys
 --   Library:MakeTheme(background, rows, accent, light) -> a full theme table
 -- Switching repaints every open menu, notification, module list and the character
--- image: each old theme color is swapped for the new one. Text and Dark (and the
--- light pair TextLight / title text) stay the same color, as in the presets.
+-- image: each old theme color fades to the new one.
 --------------------------------------------------------------------------------
 local rgb = Color3.fromRGB
 Library.ThemePresets = {
@@ -914,56 +980,80 @@ function Library:MakeTheme(background, rows, accent, light)
 	}
 end
 
-local THEME_KEYS = { "Dark", "TextLight", "Header", "Backdrop", "Panel", "Item", "Line", "Notify", "Text", "Muted" }
-
-local function recolor(inst, map)
-	local function swap(prop)
-		local v = inst[prop]
-		local new = map[v:ToHex()]
-		if new then inst[prop] = new end
-	end
+local THEME_FADE = 0.35
+local COLOR_PROPS = {} -- class name -> its color properties
+local function colorProps(inst)
+	local list = COLOR_PROPS[inst.ClassName]
+	if list then return list end
+	list = {}
 	if inst:IsA("GuiObject") then
-		swap("BackgroundColor3")
+		table.insert(list, "BackgroundColor3")
 		if inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox") then
-			swap("TextColor3")
-			swap("TextStrokeColor3")
-			if inst:IsA("TextBox") then swap("PlaceholderColor3") end
+			table.insert(list, "TextColor3")
+			table.insert(list, "TextStrokeColor3")
+			if inst:IsA("TextBox") then table.insert(list, "PlaceholderColor3") end
 		elseif inst:IsA("ImageLabel") or inst:IsA("ImageButton") then
-			swap("ImageColor3")
+			table.insert(list, "ImageColor3")
+		elseif inst:IsA("ScrollingFrame") then
+			table.insert(list, "ScrollBarImageColor3")
 		end
-		if inst:IsA("ScrollingFrame") then swap("ScrollBarImageColor3") end
 	elseif inst:IsA("UIStroke") then
-		swap("Color")
+		table.insert(list, "Color")
+	end
+	COLOR_PROPS[inst.ClassName] = list
+	return list
+end
+
+-- Gives inst and everything in it the new theme. What is on screen fades over; the rest
+-- (hidden tabs, rows scrolled out of view) changes at once, so a switch stays light.
+local function repaint(inst, roles, shown)
+	if shown and inst:IsA("GuiObject") then
+		local parent = inst.Parent
+		if not inst.Visible then
+			shown = false
+		elseif parent and parent:IsA("ScrollingFrame") then
+			local y, top = inst.AbsolutePosition.Y, parent.AbsolutePosition.Y
+			shown = y < top + parent.AbsoluteSize.Y and y + inst.AbsoluteSize.Y > top
+		end
+	end
+	for _, prop in ipairs(colorProps(inst)) do
+		local entry = fading[inst] and fading[inst][prop]
+		local role = entry and entry.Role or roles[inst[prop]:ToHex():lower()]
+		if role then
+			if entry or shown then
+				tween(inst, THEME_FADE, { [prop] = Theme[role] }, Enum.EasingStyle.Sine)
+			else
+				inst[prop] = Theme[role]
+			end
+		end
+	end
+	for _, child in ipairs(inst:GetChildren()) do
+		pcall(repaint, child, roles, shown)
 	end
 end
 
 function Library:SetTheme(theme)
+	local name = "Custom"
 	if type(theme) == "string" then
-		self.ThemeName = theme
+		name = theme
 		theme = self.ThemePresets[theme]
 	end
 	if type(theme) ~= "table" then return false end
-	if typeof(theme.Muted) ~= "Color3" then
-		theme = table.clone(theme)
-		theme.Muted = mutedOf({ Item = theme.Item or Theme.Item, Text = theme.Text or Theme.Text })
-	end
-	-- old color -> new color (the first key wins when two keys share a color)
-	local map = {}
+	self.ThemeName = name
+	local old, before = table.clone(roleOf), {}
 	for _, key in ipairs(THEME_KEYS) do
-		local new = theme[key]
-		if typeof(new) == "Color3" then
-			local hex = Theme[key]:ToHex()
-			if not map[hex] then map[hex] = new end
-		end
-	end
-	for _, key in ipairs(THEME_KEYS) do
+		before[key] = Theme[key]
 		if typeof(theme[key]) == "Color3" then Theme[key] = theme[key] end
 	end
+	if typeof(theme.Muted) ~= "Color3" then Theme.Muted = mutedOf(Theme) end
+	separateColors()
+	local changed = false
+	for _, key in ipairs(THEME_KEYS) do
+		if Theme[key] ~= before[key] then changed = true end
+	end
+	if not changed then return true end
 	for gui in pairs(self._guis) do
-		if gui.Parent then
-			pcall(recolor, gui, map)
-			for _, d in ipairs(gui:GetDescendants()) do pcall(recolor, d, map) end
-		end
+		if gui.Parent then pcall(repaint, gui, old, not gui:IsA("ScreenGui") or gui.Enabled) end
 	end
 	return true
 end
@@ -1041,7 +1131,7 @@ Library._desc = setmetatable({}, { __mode = "k" }) -- [row] = description text
 local function bindHover(row, fill, onPaint, keep)
 	local state = { Hovered = false }
 	function state.Apply(on)
-		tween(fill, 0.2, { Size = on and UDim2.fromScale(1, 1) or UDim2.new(0, 0, 1, 0) })
+		tween(fill, on and 0.2 or 0.28, { Size = on and UDim2.fromScale(1, 1) or UDim2.new(0, 0, 1, 0) })
 		onPaint(on)
 	end
 	row.MouseEnter:Connect(function() Library._hoverRow = row end)
@@ -1087,6 +1177,24 @@ local function flash(row)
 		Size = UDim2.fromScale(1, 1), ZIndex = 5, Parent = row,
 	})
 	tween(f, 0.3, { BackgroundTransparency = 1 }).Completed:Connect(function() f:Destroy() end)
+end
+
+-- NieR "print-in": each row is covered by a backdrop-colored curtain that pulls back
+-- left to right, one row after another (the first 14 rows only).
+local function coverRows(rows, gap)
+	for n = 1, math.min(#rows, 14) do
+		local old = rows[n]:FindFirstChild("Cover")
+		if old then old:Destroy() end
+		local cover = create("Frame", {
+			Name = "Cover", BackgroundColor3 = Theme.Backdrop, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0),
+			Position = UDim2.fromScale(1, 0), Size = UDim2.fromScale(1, 1), ZIndex = 8, Parent = rows[n],
+		})
+		task.delay((n - 1) * gap, function()
+			if cover.Parent then
+				tween(cover, 0.28, { Size = UDim2.fromScale(0, 1) }).Completed:Connect(function() cover:Destroy() end)
+			end
+		end)
+	end
 end
 
 local function dotStrip(parent, y, anchorY)
@@ -1187,6 +1295,11 @@ end
 local function showTip(owner, text, touchPos)
 	if not Library.ShowHelp or Library.Unloaded then return end
 	local t = getTip()
+	if t.Owner ~= owner or not t.Box.Visible then
+		t.Box.BackgroundTransparency, t.Label.TextTransparency = 1, 1
+		tween(t.Box, 0.16, { BackgroundTransparency = 0 })
+		tween(t.Label, 0.2, { TextTransparency = 0 })
+	end
 	t.Owner = owner
 	t.Label.Text = text
 	t.Box.Visible = true
@@ -1407,16 +1520,28 @@ function Tab:AddSlider(opts)
 		Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.new(0, TRACK_W + 20, 1, 0), ZIndex = 4, Parent = row,
 	})
 
-	local lit = false
-	local function render()
+	local lit, painted = false, false
+	local full = {} -- ticks that are drawn tall (below the value)
+	local function render(instant)
 		local r = (max == min) and 0 or (value - min) / (max - min)
 		local col = lit and Theme.TextLight or Theme.Dark
+		local repaintTicks = painted ~= lit
+		painted = lit
 		for i, t in ipairs(ticks) do
-			t.Size = ((i - 1) / (TICKS - 1) <= r) and UDim2.fromOffset(2, 10) or UDim2.fromOffset(2, 2)
-			t.BackgroundColor3 = col
+			local on = (i - 1) / (TICKS - 1) <= r
+			if full[i] ~= on then
+				full[i] = on
+				local size = on and UDim2.fromOffset(2, 10) or UDim2.fromOffset(2, 2)
+				if instant then t.Size = size else tween(t, 0.15, { Size = size }) end
+			end
+			if repaintTicks then tween(t, 0.16, { BackgroundColor3 = col }) end
 		end
-		marker.Position = UDim2.fromScale(r, 0.5)
-		marker.BackgroundColor3 = col
+		if instant then
+			marker.Position = UDim2.fromScale(r, 0.5)
+		else
+			tween(marker, 0.12, { Position = UDim2.fromScale(r, 0.5) })
+		end
+		if repaintTicks then tween(marker, 0.16, { BackgroundColor3 = col }) end
 		boxText.Text = fmt(value) .. suffix
 		local w = math.max(24, measureText(boxText.Text, 14, Theme.FontBold).X + 10)
 		box.Size = UDim2.fromOffset(w, 20)
@@ -1494,7 +1619,7 @@ function Tab:AddSlider(opts)
 	end))
 
 	setFlag(opts, value)
-	render()
+	render(true)
 	self:_help(opts, obj.Instance)
 	return registerOption(opts, "Slider", obj)
 end
@@ -1535,7 +1660,7 @@ function Tab:AddDropdown(opts)
 	})
 	local list = create("Frame", {
 		BackgroundTransparency = 1, Position = UDim2.fromOffset(28, ROW_H + 6),
-		Size = UDim2.new(1, -28, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = holder,
+		Size = UDim2.new(1, -28, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, Visible = false, Parent = holder,
 	})
 	create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, OPT_GAP), Parent = list })
 
@@ -1558,7 +1683,15 @@ function Tab:AddDropdown(opts)
 		else
 			valueText.Text = selected ~= nil and tostring(selected) or "NONE"
 		end
-		for _, r in ipairs(optionRows) do r.Mark.Visible = isSelected(r.Value) end
+		for _, r in ipairs(optionRows) do
+			local on = isSelected(r.Value)
+			if r.On ~= on then
+				local new = r.On == nil
+				r.On = on
+				local size = on and UDim2.fromOffset(7, 7) or UDim2.fromOffset(0, 0)
+				if open and not new then tween(r.Mark, 0.18, { Size = size }) else r.Mark.Size = size end
+			end
+		end
 	end
 	local function fire(silent)
 		local v = currentValue()
@@ -1573,7 +1706,17 @@ function Tab:AddDropdown(opts)
 		open = v
 		if not quiet then Sounds:Play("Dropdown") end
 		sign.Text = open and "−" or "+"
-		tween(holder, 0.25, { Size = UDim2.new(1, 0, 0, open and openHeight() or ROW_H) })
+		if open and not list.Visible then
+			list.Visible = true
+			if not quiet then
+				local rows = {}
+				for _, r in ipairs(optionRows) do table.insert(rows, r.Row) end
+				coverRows(rows, 0.02)
+			end
+		end
+		tween(holder, 0.28, { Size = UDim2.new(1, 0, 0, open and openHeight() or ROW_H) }).Completed:Connect(function()
+			if not open then list.Visible = false end -- closed: nothing left to draw
+		end)
 	end
 
 	local function build()
@@ -1829,7 +1972,10 @@ function Library:CreateWindow(opts)
 		Library:ShowLoading(lo)
 	end
 	local self = setmetatable({}, Window)
-	if not Library.ThemeName then Theme.Muted = mutedOf(Theme) end -- Library.Theme may have been edited
+	if not Library.ThemeName then -- Library.Theme may have been edited
+		Theme.Muted = mutedOf(Theme)
+		separateColors()
+	end
 	self.Title = opts.Title or "Label"
 	-- phones get a smaller window, so it is shrunk less to fit and the text stays readable
 	local camera = workspace.CurrentCamera
@@ -2329,8 +2475,16 @@ function Library:CreateWindow(opts)
 		BackgroundColor3 = Theme.Dark, BorderSizePixel = 0, AnchorPoint = Vector2.new(0, 0.5),
 		Position = UDim2.new(0, 8, 0.5, 0), Size = UDim2.fromOffset(8, 2), ZIndex = 10, Parent = cursor,
 	})
-	local lastRow, cursorY, t0 = nil, nil, os.clock()
-	self:_connect(RunService.RenderStepped:Connect(function()
+	-- two thin lines that frame the row under the pointer, as NieR's menus do
+	local rails = {}
+	for i = 1, 2 do
+		rails[i] = create("Frame", {
+			Name = "Rail", BackgroundColor3 = Theme.Dark, BackgroundTransparency = 0.25, BorderSizePixel = 0,
+			Size = UDim2.fromOffset(0, 1), Visible = false, ZIndex = 10, Parent = content,
+		})
+	end
+	local lastRow, cursorY, railH, t0 = nil, nil, nil, os.clock()
+	self:_connect(RunService.RenderStepped:Connect(function(dt)
 		local row = Library._hoverRow
 		local mine = self.Visible and row and row.Parent and row:IsDescendantOf(content) and row.AbsoluteSize.Y > 0
 		if row ~= lastRow then
@@ -2343,18 +2497,42 @@ function Library:CreateWindow(opts)
 		end
 		if not mine then
 			cursor.Visible = false
+			rails[1].Visible, rails[2].Visible = false, false
 			cursorY = nil
 			return
 		end
 		local scale = self.UIScale.Scale > 0 and self.UIScale.Scale or 1
 		local y = (row.AbsolutePosition.Y - content.AbsolutePosition.Y + row.AbsoluteSize.Y / 2) / scale
-		cursorY = cursorY and (cursorY + (y - cursorY) * 0.35) or y -- glide between rows
+		local h = row.AbsoluteSize.Y / scale
+		local glide = 1 - math.exp(-24 * dt) -- the same speed at any FPS
+		railH = cursorY and railH + (h - railH) * glide or h
+		cursorY = cursorY and (cursorY + (y - cursorY) * glide) or y -- glide between rows
+		local x, w = (row.AbsolutePosition.X - content.AbsolutePosition.X) / scale, row.AbsoluteSize.X / scale
+		for i, rail in ipairs(rails) do
+			rail.Position = UDim2.fromOffset(x, cursorY + (i == 1 and -railH / 2 - 3 or railH / 2 + 2))
+			rail.Size = UDim2.fromOffset(w, 1)
+			rail.Visible = true
+		end
 		cursor.Position = UDim2.fromOffset(1 + math.sin((os.clock() - t0) * 7) * 2, cursorY)
 		cursor.Visible = true
 	end))
 
 	-- dragging
-	local dragging, dragStart, startPos = false, nil, nil
+	local dragging, dragStart, startPos, dragTo = false, nil, nil, nil
+	self:_connect(RunService.RenderStepped:Connect(function(dt) -- the window glides after the pointer
+		if not dragTo then return end
+		local now = holder.Position
+		local dx, dy = dragTo.X.Offset - now.X.Offset, dragTo.Y.Offset - now.Y.Offset
+		if math.abs(dx) < 1 and math.abs(dy) < 1 then
+			holder.Position = dragTo
+			if not dragging then dragTo = nil end
+			return
+		end
+		-- offsets are whole pixels: always move at least one
+		local a = 1 - math.exp(-28 * dt)
+		local function go(from, d) return math.round(from + (math.abs(d * a) < 1 and math.sign(d) or d * a)) end
+		holder.Position = UDim2.new(dragTo.X.Scale, go(now.X.Offset, dx), dragTo.Y.Scale, go(now.Y.Offset, dy))
+	end))
 	titleBar.InputBegan:Connect(function(input)
 		if isPress(input) then
 			dragging, dragStart, startPos = true, input.Position, holder.Position
@@ -2370,7 +2548,7 @@ function Library:CreateWindow(opts)
 			local vs = gui.AbsoluteSize
 			local x = math.clamp(startPos.X.Offset + d.X, -vs.X / 2 + 40, vs.X / 2 - 40)
 			local y = math.clamp(startPos.Y.Offset + d.Y, -vs.Y / 2 + 40, vs.Y / 2 - 40)
-			holder.Position = UDim2.new(startPos.X.Scale, x, startPos.Y.Scale, y)
+			dragTo = UDim2.new(startPos.X.Scale, math.round(x), startPos.Y.Scale, math.round(y))
 		end
 	end))
 
@@ -2504,12 +2682,18 @@ function Window:SetVisible(visible)
 	task.spawn(function()
 		if visible then
 			Sounds:Play("Open")
-			for _, f in ipairs(frames) do f.Size = UDim2.fromOffset(0, 2) end
-			self.Scan.BackgroundTransparency = 0
+			-- opened again while it was still closing: carry on from the size it has now
+			local folding = self.Holder.Visible and self.Main.Size.X.Offset >= W - 1
+			if not self.Holder.Visible then
+				for _, f in ipairs(frames) do f.Size = UDim2.fromOffset(0, 2) end
+				self.Scan.BackgroundTransparency = 0
+			end
 			self.Holder.Visible = true
-			sizeAll(UDim2.fromOffset(W, 2), 0.2, Enum.EasingStyle.Quad).Completed:Wait()
-			if token ~= self._animToken then return end
-			sizeAll(UDim2.fromOffset(W, H), 0.3)
+			if not folding then
+				sizeAll(UDim2.fromOffset(W, 2), 0.18, Enum.EasingStyle.Quad).Completed:Wait()
+				if token ~= self._animToken then return end
+			end
+			sizeAll(UDim2.fromOffset(W, H), 0.38, Enum.EasingStyle.Quint)
 			tween(self.Scan, 0.35, { BackgroundTransparency = 1 })
 			for _, b in ipairs(self.Brackets or {}) do tween(b, 0.3, { BackgroundTransparency = 0 }) end
 			-- a short NieR glitch: thin bars flicker across the panel as it settles
@@ -2714,27 +2898,21 @@ function Window:AddTab(name)
 	return tab
 end
 
--- NieR "print-in": each row of the page is covered by a backdrop-colored curtain that
--- pulls back left to right, one row after another (the first 14 rows only).
+-- The rows of a page that are in view print in (see coverRows).
 local function revealRows(page)
 	local items = {}
 	for _, child in ipairs(page:GetChildren()) do
-		if child:IsA("GuiObject") and child.Visible and (child.Name == "Row" or child.Name == "Section") then
+		if child:IsA("GuiObject") and child.Visible and (child.Name == "Row" or child.Name == "Section" or child.Name == "Dropdown") then
 			table.insert(items, child)
 		end
 	end
 	table.sort(items, function(a, b) return a.LayoutOrder < b.LayoutOrder end)
-	for n = 1, math.min(#items, 14) do
-		local cover = create("Frame", {
-			Name = "Cover", BackgroundColor3 = Theme.Backdrop, BorderSizePixel = 0, AnchorPoint = Vector2.new(1, 0),
-			Position = UDim2.fromScale(1, 0), Size = UDim2.fromScale(1, 1), ZIndex = 8, Parent = items[n],
-		})
-		task.delay((n - 1) * 0.03, function()
-			if cover.Parent then
-				tween(cover, 0.2, { Size = UDim2.fromScale(0, 1) }).Completed:Connect(function() cover:Destroy() end)
-			end
-		end)
+	local rows, y = {}, 59 -- below the page title
+	for _, item in ipairs(items) do
+		y += item.Size.Y.Offset + 7
+		if y > page.CanvasPosition.Y then table.insert(rows, item) end
 	end
+	coverRows(rows, 0.025)
 end
 
 function Window:SelectTab(tab, silent)
@@ -2748,7 +2926,7 @@ function Window:SelectTab(tab, silent)
 	tab:_setSelected(true, silent)
 	tab.Page.Visible = true
 	tab.Page.Position = UDim2.fromOffset(14, 0)
-	tween(tab.Page, 0.25, { Position = UDim2.fromOffset(0, 0) })
+	tween(tab.Page, 0.35, { Position = UDim2.fromOffset(0, 0) })
 	typewrite(tab.TitleLabel, 0.03)
 	if not silent then
 		Sounds:Play("Tab")
@@ -3383,12 +3561,15 @@ function Window:AddSettingsTab(name)
 	-- Theme: presets plus a Custom theme from 4 hex colors
 	tab:AddSection("Theme")
 	local custom = { Background = "CDC8B1", Rows = "B5B09B", Accent = "4E4B42", Light = "DCD7C0" }
-	local themeName = "YoRHa"
+	local themeName = Library.ThemePresets[Library.ThemeName] and Library.ThemeName or "YoRHa"
 	local function hex(text, fallback)
 		local ok, c = pcall(Color3.fromHex, (tostring(text or ""):gsub("#", "")))
 		return ok and c or Color3.fromHex(fallback)
 	end
+	local applying = false
 	local function applyTheme()
+		applying = false
+		if Library.Unloaded then return end
 		if themeName == "Custom" then
 			Library:SetTheme(Library:MakeTheme(hex(custom.Background, "CDC8B1"), hex(custom.Rows, "B5B09B"),
 				hex(custom.Accent, "4E4B42"), hex(custom.Light, "DCD7C0")))
@@ -3396,6 +3577,12 @@ function Window:AddSettingsTab(name)
 		else
 			Library:SetTheme(themeName)
 		end
+	end
+	-- loading a config sets the theme and the four colors one after another: repaint once
+	local function queueTheme()
+		if applying then return end
+		applying = true
+		task.defer(applyTheme)
 	end
 	local themeOptions = table.clone(Library.ThemeOrder)
 	table.insert(themeOptions, "Custom")
@@ -3405,7 +3592,7 @@ function Window:AddSettingsTab(name)
 		Callback = function(v)
 			if type(v) ~= "string" then return end
 			themeName = v
-			applyTheme()
+			queueTheme()
 		end,
 	})
 	for _, part in ipairs({
@@ -3420,7 +3607,7 @@ function Window:AddSettingsTab(name)
 			Flag = "Ivory_Theme" .. key,
 			Callback = function(v)
 				custom[key] = v
-				if themeName == "Custom" then applyTheme() end
+				if themeName == "Custom" then queueTheme() end
 			end,
 		})
 	end
