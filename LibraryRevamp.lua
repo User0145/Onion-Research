@@ -1826,8 +1826,11 @@ function Library:CreateWindow(opts)
 	local self = setmetatable({}, Window)
 	if not Library.ThemeName then Theme.Muted = mutedOf(Theme) end -- Library.Theme may have been edited
 	self.Title = opts.Title or "Label"
-	self.Size = opts.Size or Vector2.new(680, 460)
-	self.SidebarWidth = opts.SidebarWidth or 190
+	-- phones get a smaller window, so it is shrunk less to fit and the text stays readable
+	local camera = workspace.CurrentCamera
+	local isPhone = IS_TOUCH and camera ~= nil and math.min(camera.ViewportSize.X, camera.ViewportSize.Y) < 500
+	self.Size = opts.Size or (isPhone and Vector2.new(640, 380) or Vector2.new(680, 460))
+	self.SidebarWidth = opts.SidebarWidth or (isPhone and 175 or 190)
 	self.ToggleKey = opts.ToggleKey or Enum.KeyCode.RightShift
 	self.FreeShiftLock = opts.FreeShiftLock ~= false
 	if self.FreeShiftLock then pcall(freeShiftLockKey, self.ToggleKey) end
@@ -1897,7 +1900,7 @@ function Library:CreateWindow(opts)
 	if opts.Scale then
 		self.UIScale.Scale = opts.Scale
 	elseif opts.AutoScale ~= false then
-		self:_connect(autoScale(gui, self.UIScale, W, H, 24, 90, 1))
+		self:_connect(autoScale(gui, self.UIScale, W, H, 24, isPhone and 72 or 90, 1))
 	end
 
 	-- background decoration
@@ -2087,7 +2090,7 @@ function Library:CreateWindow(opts)
 	-- every tab. Tabs without a match fade; clear the box to show everything again.
 	if opts.Search ~= false then
 		local searchRow = create("Frame", {
-			Name = "Search", BackgroundColor3 = Theme.Item, BorderSizePixel = 0, Size = UDim2.new(1, -22, 0, 30),
+			Name = "Search", BackgroundColor3 = Theme.Item, BorderSizePixel = 0, Size = UDim2.new(1, -22, 0, IS_TOUCH and 40 or 30),
 			LayoutOrder = -1, Parent = sidebar,
 		})
 		create("Frame", { -- magnifier: a ring and a handle, drawn with frames
@@ -2103,14 +2106,14 @@ function Library:CreateWindow(opts)
 		})
 		self.SearchBox = create("TextBox", {
 			BackgroundTransparency = 1, Position = UDim2.fromOffset(32, 0), Size = UDim2.new(1, -40, 1, 0),
-			FontFace = Theme.Font, TextSize = 14, TextColor3 = Theme.Text, PlaceholderText = "SEARCH...",
+			FontFace = Theme.Font, TextSize = IS_TOUCH and 17 or 14, TextColor3 = Theme.Text, PlaceholderText = "SEARCH...",
 			PlaceholderColor3 = Theme.Muted, Text = "", ClearTextOnFocus = false,
 			TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, Parent = searchRow,
 		})
-		self.SearchBox.Size = UDim2.new(1, -62, 1, 0)
+		self.SearchBox.Size = UDim2.new(1, IS_TOUCH and -74 or -62, 1, 0)
 		local clear = create("TextButton", {
 			Name = "Clear", BackgroundTransparency = 1, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -4, 0.5, 0),
-			Size = UDim2.fromOffset(22, 22), FontFace = Theme.FontBold, TextSize = 16, TextColor3 = Theme.Dark,
+			Size = IS_TOUCH and UDim2.fromOffset(36, 36) or UDim2.fromOffset(22, 22), FontFace = Theme.FontBold, TextSize = 16, TextColor3 = Theme.Dark,
 			Text = "X", Visible = false, Parent = searchRow,
 		})
 		clear.MouseButton1Click:Connect(function()
@@ -2119,9 +2122,14 @@ function Library:CreateWindow(opts)
 		end)
 		-- Suggestions: a list under the box with the best matches ("Option  -  Tab > Section").
 		-- Click one (or press Enter for the first) to jump to it: opens its tab and scrolls to it.
-		local suggest = create("Frame", {
+		-- On touch screens it opens beside the box, stays above the keyboard, scrolls, and a row is
+		-- picked by a tap (not by the start of a scroll). It stays open after the keyboard closes.
+		local ROW_H, MAX_ROWS = IS_TOUCH and 48 or 40, IS_TOUCH and 12 or 7
+		local suggest = create("ScrollingFrame", {
 			Name = "Suggest", BackgroundColor3 = Theme.Item, BorderSizePixel = 0, Visible = false, ZIndex = 60,
-			Size = UDim2.fromOffset(320, 0), AutomaticSize = Enum.AutomaticSize.Y, Parent = self.Gui,
+			Size = UDim2.fromOffset(320, 0), CanvasSize = UDim2.new(), ScrollBarThickness = IS_TOUCH and 4 or 0,
+			ScrollBarImageColor3 = Theme.Dark, ScrollingDirection = Enum.ScrollingDirection.Y,
+			ElasticBehavior = Enum.ElasticBehavior.Never, Active = true, Parent = self.Gui,
 		})
 		create("UIStroke", { Color = Theme.Dark, Thickness = 1, Parent = suggest })
 		create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Parent = suggest })
@@ -2167,6 +2175,7 @@ function Library:CreateWindow(opts)
 		end
 		local function reveal(e)
 			self.SearchBox.Text = ""
+			if IS_TOUCH then self.SearchBox:ReleaseFocus() end -- closes the keyboard
 			self:SelectTab(e.tab, true)
 			task.spawn(function()
 				task.wait(0.12)
@@ -2177,34 +2186,62 @@ function Library:CreateWindow(opts)
 				end
 			end)
 		end
+		local listH = 0 -- height of all the rows
+		local function placeSuggest()
+			local abs, gabs, gs = searchRow.AbsolutePosition, self.Gui.AbsolutePosition, self.Gui.AbsoluteSize
+			local x, y = abs.X - gabs.X, abs.Y - gabs.Y + searchRow.AbsoluteSize.Y + 4
+			local width, height = math.max(320, searchRow.AbsoluteSize.X), listH
+			if IS_TOUCH then
+				local bottom = gs.Y - 8
+				local keyboard = UserInputService.OnScreenKeyboardVisible and UserInputService.OnScreenKeyboardPosition.Y or 0
+				if keyboard > 0 then bottom = math.min(bottom, keyboard - 8) end
+				local beside = x + searchRow.AbsoluteSize.X + 8
+				if gs.X - beside - 8 >= 200 then
+					x, y = beside, math.max(8, main.AbsolutePosition.Y - gabs.Y)
+					width = math.min(360, gs.X - beside - 8)
+				else -- upright phone: under the box
+					width = math.min(360, gs.X - 16)
+					x = math.clamp(x, 8, math.max(8, gs.X - width - 8))
+				end
+				y = math.min(y, math.max(8, bottom - math.min(listH, ROW_H * 3))) -- room for three rows
+				height = math.min(listH, math.max(bottom - y, ROW_H))
+			end
+			suggest.Position = UDim2.fromOffset(x, y)
+			suggest.Size = UDim2.fromOffset(width, height)
+			suggest.CanvasSize = UDim2.fromOffset(0, listH)
+		end
 		local function refreshSuggest()
 			for _, c in ipairs(suggest:GetChildren()) do
 				if c:IsA("TextButton") then c:Destroy() end
 			end
 			local q = string.lower(self.SearchBox.Text):gsub("^%s+", ""):gsub("%s+$", "")
 			current = {}
-			if q == "" or not self.SearchBox:IsFocused() then suggest.Visible = false return end
+			if q == "" or not (IS_TOUCH or self.SearchBox:IsFocused()) then suggest.Visible = false return end
 			local list = collect(q)
-			for i = 1, math.min(#list, 7) do
+			for i = 1, math.min(#list, MAX_ROWS) do
 				local e = list[i]
 				current[i] = e
 				local btn = create("TextButton", {
 					Name = "Entry", AutoButtonColor = false, Text = "", BackgroundColor3 = Theme.Item, BorderSizePixel = 0,
-					Size = UDim2.new(1, 0, 0, 40), LayoutOrder = i, ZIndex = 61, Parent = suggest,
+					Size = UDim2.new(1, 0, 0, ROW_H), LayoutOrder = i, ZIndex = 61, Parent = suggest,
 				})
 				create("TextLabel", {
-					BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 3), Size = UDim2.new(1, -20, 0, 20), FontFace = Theme.Font,
-					TextSize = 16, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+					BackgroundTransparency = 1, Position = UDim2.fromOffset(12, IS_TOUCH and 5 or 3), Size = UDim2.new(1, -20, 0, 20), FontFace = Theme.Font,
+					TextSize = IS_TOUCH and 17 or 16, TextColor3 = Theme.Text, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
 					Text = e.name, ZIndex = 62, Parent = btn,
 				})
 				create("TextLabel", {
-					BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 22), Size = UDim2.new(1, -20, 0, 14), FontFace = Theme.Font,
-					TextSize = 12, TextColor3 = Theme.Muted, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+					BackgroundTransparency = 1, Position = UDim2.fromOffset(12, IS_TOUCH and 26 or 22), Size = UDim2.new(1, -20, 0, IS_TOUCH and 16 or 14), FontFace = Theme.Font,
+					TextSize = IS_TOUCH and 13 or 12, TextColor3 = Theme.Muted, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
 					Text = (e.tab.Name or "") .. (e.section and ("  >  " .. e.section) or ""), ZIndex = 62, Parent = btn,
 				})
-				btn.MouseEnter:Connect(function() btn.BackgroundColor3 = Theme.TextLight end)
-				btn.MouseLeave:Connect(function() btn.BackgroundColor3 = Theme.Item end)
-				btn.MouseButton1Down:Connect(function() reveal(e) end)
+				if IS_TOUCH then
+					btn.Activated:Connect(function() reveal(e) end)
+				else
+					btn.MouseEnter:Connect(function() btn.BackgroundColor3 = Theme.TextLight end)
+					btn.MouseLeave:Connect(function() btn.BackgroundColor3 = Theme.Item end)
+					btn.MouseButton1Down:Connect(function() reveal(e) end)
+				end
 			end
 			if #list == 0 then
 				local none = create("TextButton", {
@@ -2212,10 +2249,28 @@ function Library:CreateWindow(opts)
 					TextColor3 = Theme.Muted, BackgroundColor3 = Theme.Item, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 32), ZIndex = 61, Parent = suggest,
 				})
 			end
-			local abs, gabs = searchRow.AbsolutePosition, self.Gui.AbsolutePosition
-			suggest.Position = UDim2.fromOffset(abs.X - gabs.X, abs.Y - gabs.Y + searchRow.AbsoluteSize.Y + 4)
-			suggest.Size = UDim2.fromOffset(math.max(320, searchRow.AbsoluteSize.X), 0)
-			suggest.Visible = true
+			listH = #list == 0 and 32 or math.min(#list, MAX_ROWS) * ROW_H
+			suggest.CanvasPosition = Vector2.zero
+			placeSuggest()
+			suggest.Visible = self.Visible or not IS_TOUCH
+		end
+		function self._hideSuggest() suggest.Visible = false end
+		if IS_TOUCH then
+			local function replace()
+				if suggest.Visible then placeSuggest() end
+			end
+			self:_connect(UserInputService:GetPropertyChangedSignal("OnScreenKeyboardVisible"):Connect(replace))
+			self:_connect(UserInputService:GetPropertyChangedSignal("OnScreenKeyboardPosition"):Connect(replace))
+			self:_connect(gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() task.defer(replace) end))
+			-- a tap anywhere else closes the list
+			self:_connect(UserInputService.InputBegan:Connect(function(input)
+				if not suggest.Visible or input.UserInputType ~= Enum.UserInputType.Touch then return end
+				for _, object in ipairs({ suggest, searchRow }) do
+					local from, to = object.AbsolutePosition, object.AbsolutePosition + object.AbsoluteSize
+					if input.Position.X >= from.X and input.Position.X <= to.X and input.Position.Y >= from.Y and input.Position.Y <= to.Y then return end
+				end
+				suggest.Visible = false
+			end))
 		end
 		self.SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
 			clear.Visible = self.SearchBox.Text ~= ""
@@ -2224,6 +2279,7 @@ function Library:CreateWindow(opts)
 		end)
 		self.SearchBox.Focused:Connect(refreshSuggest)
 		self.SearchBox.FocusLost:Connect(function(enter)
+			if IS_TOUCH then return end -- Done only closes the keyboard: the list stays to pick from
 			if enter and current[1] then reveal(current[1]) end
 			task.delay(0.2, function() suggest.Visible = false end)
 		end)
@@ -2428,6 +2484,7 @@ function Window:SetVisible(visible)
 	if self.Visible == visible then return end
 	self.Visible = visible
 	if not visible then hideTip() end
+	if not visible and self._hideSuggest then self._hideSuggest() end
 	if self._updateToggleButton then self._updateToggleButton(visible) end
 	self._animToken += 1
 	local token = self._animToken
